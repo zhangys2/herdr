@@ -248,12 +248,12 @@ region = "bottom_non_empty_lines(3)"
 visible_blocker = true
 any = [
   { all = [
-    { contains = ["alpha heading"] },
-    { regex = ['alpha\s+control\s*\z'] },
+{ contains = ["alpha heading"] },
+{ regex = ['alpha\s+control\s*\z'] },
   ] },
   { all = [
-    { contains = ["beta heading"] },
-    { regex = ['beta\s+control\s*\z'] },
+{ contains = ["beta heading"] },
+{ regex = ['beta\s+control\s*\z'] },
   ] },
 ]
 "#,
@@ -278,6 +278,106 @@ any = [
             assert!(result.matched_rule.is_none(), "{text}");
             assert!(!result.visible_blocker, "{text}");
         }
+    });
+    let vibe = Agent::SCREEN_MANIFEST_AGENTS
+        .into_iter()
+        .find(|agent| agent_label(*agent) == "vibe")
+        .expect("Vibe must have a screen manifest");
+    with_manifest_dirs("vibe-screen-rules", || {
+        let manifest = format!(
+            r####"
+id = "{agent}"
+
+[[rules]]
+id = "permission"
+state = "blocked"
+priority = 100
+region = "bottom_non_empty_lines(14)"
+visible_blocker = true
+all = [
+  {{ contains = ["Permission for the", "Allow once", "Deny"] }},
+  {{ line_regex = ["Enter select.*Esc reject"] }},
+]
+
+[[rules]]
+id = "working"
+state = "working"
+priority = 50
+region = "bottom_non_empty_lines(14)"
+visible_working = true
+contains = ["Ctrl+C to interrupt"]
+
+[[rules]]
+id = "idle"
+state = "idle"
+priority = 10
+region = "bottom_non_empty_lines(6)"
+visible_idle = true
+all = [
+  {{ line_regex = ["usage.*ctx"] }},
+  {{ line_regex = ["^>$"] }},
+]
+"####,
+            agent = agent_label(vibe)
+        );
+        let path = override_path(vibe).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &manifest).unwrap();
+        reload_manifests();
+
+        let idle = explain(
+            vibe,
+            r####"previous response
+usage 26% · ctx 0/400k
+>"####,
+        );
+        assert_eq!(idle.state, AgentState::Idle);
+        assert_eq!(
+            idle.matched_rule.as_ref().map(|rule| rule.id.as_str()),
+            Some("idle")
+        );
+        assert!(idle.visible_idle);
+
+        let working = explain(
+            vibe,
+            r####"Mistral Vibe
+Running command (3s Esc/Ctrl+C to interrupt)"####,
+        );
+        assert_eq!(working.state, AgentState::Working);
+        assert!(working.visible_working);
+
+        let blocked_screen = r####"Mistral Vibe
+usage 26% · ctx 17.6k/400k
+>
+Running 1 command, thought
+Running command (3s Esc/Ctrl+C to interrupt)
+Permission for the file_system.bash tool (printf *)
+printf Herdr Vibe 3.2.1 approval probe
+1. Allow once
+2. Allow for remainder of this session
+3. Always allow
+4. Deny
+↑↓/jk navigate Enter select Esc reject"####;
+        let blocked = explain(vibe, blocked_screen);
+        assert_eq!(blocked.state, AgentState::Blocked);
+        assert_eq!(
+            blocked.matched_rule.as_ref().map(|rule| rule.id.as_str()),
+            Some("permission")
+        );
+        assert!(blocked.visible_blocker);
+
+        let transcript = explain(
+            vibe,
+            r####"transcript mentions usage 26%
+ctx 0/400k
+>"####,
+        );
+        assert_eq!(transcript.state, AgentState::Idle);
+        assert_eq!(
+            transcript.fallback_reason.as_deref(),
+            Some(DEFAULT_KNOWN_AGENT_IDLE_FALLBACK)
+        );
+        assert!(transcript.matched_rule.is_none());
     });
 }
 

@@ -1509,7 +1509,9 @@ impl AppState {
                 seq,
                 session_ref,
             } => {
-                if crate::agent_resume::is_reserved_native_state_source(&source, &agent_label) {
+                if crate::agent_resume::is_reserved_native_state_source(&source, &agent_label)
+                    && !crate::detect::full_lifecycle_hook_authority(&source, &agent_label)
+                {
                     self.update_terminal_state(pane_id, |terminal| {
                         terminal.set_agent_session_ref(source, agent_label, session_ref, seq)
                     })
@@ -1619,7 +1621,12 @@ impl AppState {
                 seq,
                 ..
             } => {
-                if crate::agent_resume::is_official_agent_source(&source, &agent_label) {
+                if crate::agent_resume::is_official_agent_source(&source, &agent_label)
+                    && !(crate::agent_resume::is_reserved_native_state_source(
+                        &source,
+                        &agent_label,
+                    ) && crate::detect::full_lifecycle_hook_authority(&source, &agent_label))
+                {
                     Vec::new()
                 } else {
                     self.update_terminal_state(pane_id, |terminal| {
@@ -3716,6 +3723,103 @@ mod tests {
             seq: Some(2),
         });
         assert!(state.terminals[&terminal_id].reported_resume().is_none());
+        let vibe = crate::detect::Agent::ALL
+            .into_iter()
+            .find(|agent| crate::detect::agent_label(*agent) == "vibe")
+            .expect("Vibe must be a supported agent");
+        let source = "mistral-vibe";
+        let session_a = crate::agent_resume::AgentSessionRef::id("vibe-session-a").unwrap();
+        state.handle_app_event(AppEvent::StateChanged {
+            pane_id,
+            agent: Some(vibe),
+            state: AgentState::Idle,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
+            observed_at: Instant::now(),
+        });
+        state.handle_app_event(AppEvent::AgentSessionReported {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            seq: Some(1),
+            session_ref: Some(session_a.clone()),
+            session_start_source: Some("startup".into()),
+        });
+        state.handle_app_event(AppEvent::HookStateReported {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            state: AgentState::Working,
+            message: None,
+            seq: Some(2),
+            session_ref: Some(session_a.clone()),
+        });
+        let session_b = crate::agent_resume::AgentSessionRef::id("vibe-session-b").unwrap();
+        state.handle_app_event(AppEvent::AgentSessionReported {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            seq: Some(3),
+            session_ref: Some(session_b.clone()),
+            session_start_source: Some("resume".into()),
+        });
+        state.handle_app_event(AppEvent::HookStateReported {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            state: AgentState::Blocked,
+            message: None,
+            seq: Some(4),
+            session_ref: Some(session_b.clone()),
+        });
+        state.handle_app_event(AppEvent::AgentResumeReported {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            seq: Some(5),
+            argv: vec!["vibe".into(), "--resume".into(), "vibe-session-b".into()],
+        });
+        let terminal = &state.terminals[&terminal_id];
+        assert!(terminal.full_lifecycle_hook_authority_active());
+        assert_eq!(terminal.state, AgentState::Blocked);
+        assert!(terminal.session_ref_is_current(&session_b));
+        state.handle_app_event(AppEvent::HookStateReported {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            state: AgentState::Working,
+            message: None,
+            seq: Some(2),
+            session_ref: Some(session_a),
+        });
+        state.handle_app_event(AppEvent::HookAgentReleased {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            known_agent: Some(vibe),
+            seq: Some(4),
+        });
+        let terminal = &state.terminals[&terminal_id];
+        assert!(terminal.full_lifecycle_hook_authority_active());
+        assert_eq!(terminal.state, AgentState::Blocked);
+        assert!(terminal.session_ref_is_current(&session_b));
+        assert_eq!(
+            terminal.reported_resume().unwrap().argv,
+            vec!["vibe", "--resume", "vibe-session-b"]
+        );
+        state.handle_app_event(AppEvent::HookAgentReleased {
+            pane_id,
+            source: source.into(),
+            agent_label: "vibe".into(),
+            known_agent: Some(vibe),
+            seq: Some(6),
+        });
+        let terminal = &state.terminals[&terminal_id];
+        assert!(!terminal.full_lifecycle_hook_authority_active());
+        assert_eq!(terminal.state, AgentState::Idle);
+        assert!(!terminal.session_ref_is_current(&session_b));
+        assert!(terminal.reported_resume().is_none());
     }
 
     #[test]

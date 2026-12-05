@@ -136,16 +136,22 @@ pub fn persisted_session_from_launch_args(
     agent: crate::detect::Agent,
     args: &[String],
 ) -> Option<PersistedAgentSession> {
-    let [command, session_id] = args else {
-        return None;
+    let (source, agent, session_id) = match (agent, args) {
+        (crate::detect::Agent::Codex, [command, session_id])
+            if command == "resume" && !session_id.starts_with("-") =>
+        {
+            ("herdr:codex", "codex", session_id)
+        }
+        (crate::detect::Agent::Vibe, [command, session_id])
+            if command == "--resume" && !session_id.starts_with("-") =>
+        {
+            ("mistral-vibe", "vibe", session_id)
+        }
+        _ => return None,
     };
-    if agent != crate::detect::Agent::Codex || command != "resume" || session_id.starts_with('-') {
-        return None;
-    }
-
     Some(PersistedAgentSession {
-        source: "herdr:codex".into(),
-        agent: "codex".into(),
+        source: source.into(),
+        agent: agent.into(),
         session_ref: AgentSessionRef::id(session_id.clone())?,
     })
 }
@@ -163,7 +169,8 @@ pub fn normalize_session_start_source(value: Option<String>) -> Option<String> {
 pub fn is_reserved_native_state_source(source: &str, agent: &str) -> bool {
     matches!(
         (source, agent),
-        ("herdr:claude", "claude")
+        ("mistral-vibe", "vibe")
+            | ("herdr:claude", "claude")
             | ("herdr:codex", "codex")
             | ("herdr:copilot", "copilot")
             | ("herdr:devin", "devin")
@@ -202,6 +209,9 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
     }
 
     let argv = match (source, agent, session_ref.kind) {
+        ("mistral-vibe", "vibe", AgentSessionRefKind::Id) => {
+            vec!["vibe".into(), "--resume".into(), session_ref.value.clone()]
+        }
         ("herdr:claude", "claude", AgentSessionRefKind::Id) => {
             vec![
                 "claude".into(),
@@ -328,7 +338,8 @@ pub fn dedupe_key(source: &str, agent: &str, session_ref: &AgentSessionRef) -> S
 pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
     matches!(
         (source, agent),
-        ("herdr:claude", "claude")
+        ("mistral-vibe", "vibe")
+            | ("herdr:claude", "claude")
             | ("herdr:codex", "codex")
             | ("herdr:copilot", "copilot")
             | ("herdr:devin", "devin")
@@ -414,6 +425,38 @@ mod tests {
             "herdr:opencode",
             "opencode"
         ));
+        assert!(is_reserved_native_state_source("mistral-vibe", "vibe"));
+        assert!(is_official_agent_source("mistral-vibe", "vibe"));
+        let vibe =
+            crate::detect::parse_agent_label("vibe").expect("Vibe must be a supported agent");
+        let session_ref =
+            session_ref_from_report("mistral-vibe", "vibe", Some("vibe-session".into()), None)
+                .expect("Vibe session id should be accepted");
+        assert_eq!(session_ref.kind, AgentSessionRefKind::Id);
+        assert_eq!(
+            plan("mistral-vibe", "vibe", &session_ref).unwrap().argv,
+            vec!["vibe", "--resume", "vibe-session"]
+        );
+        assert!(
+            session_ref_from_report("mistral-vibe", "vibe", Some("bad\nsession".into()), None)
+                .is_none()
+        );
+        let launch =
+            persisted_session_from_launch_args(vibe, &["--resume".into(), "vibe-session".into()])
+                .unwrap();
+        assert_eq!(launch.source, "mistral-vibe");
+        assert_eq!(launch.agent, "vibe");
+        assert_eq!(launch.session_ref, session_ref);
+        assert!(persisted_session_from_launch_args(
+            vibe,
+            &["--resume".into(), "bad\nsession".into()]
+        )
+        .is_none());
+        assert!(persisted_session_from_launch_args(
+            vibe,
+            &["--resume".into(), "--auto-approve".into()]
+        )
+        .is_none());
     }
 
     #[test]

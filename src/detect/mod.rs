@@ -72,10 +72,11 @@ pub enum Agent {
     Letta,
     Maki,
     Muse,
+    Vibe,
 }
 
 impl Agent {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -100,9 +101,10 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Vibe,
     ];
 
-    pub const SCREEN_MANIFEST_AGENTS: [Self; 22] = [
+    pub const SCREEN_MANIFEST_AGENTS: [Self; 23] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -125,11 +127,13 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Vibe,
     ];
 }
 
 pub fn agent_label(agent: Agent) -> &'static str {
     match agent {
+        Agent::Vibe => "vibe",
         Agent::Pi => "pi",
         Agent::Claude => "claude",
         Agent::Codex => "codex",
@@ -159,6 +163,7 @@ pub fn agent_label(agent: Agent) -> &'static str {
 
 pub fn interactive_agent_executable(agent: Agent) -> &'static str {
     match agent {
+        Agent::Vibe => "vibe",
         Agent::Pi => "pi",
         Agent::Claude => "claude",
         Agent::Codex => "codex",
@@ -205,6 +210,7 @@ pub(crate) fn parse_canonical_agent_label(label: &str) -> Option<Agent> {
 fn lookup_agent(name: &str) -> Option<Agent> {
     let name = path_basename(name);
     match name {
+        "vibe" | "vibe-rs" | "mistral-vibe" | "mistral vibe" => Some(Agent::Vibe),
         "pi" => Some(Agent::Pi),
         "claude" | "claude-code" => Some(Agent::Claude),
         "codex" => Some(Agent::Codex),
@@ -337,7 +343,8 @@ pub fn detect_agent_with_osc(
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
     matches!(
         (source, agent_label),
-        ("herdr:pi", "pi")
+        ("mistral-vibe", "vibe")
+            | ("herdr:pi", "pi")
             | ("herdr:omp", "omp")
             | ("herdr:mastracode", "mastracode")
             | ("herdr:opencode", "opencode")
@@ -1044,6 +1051,36 @@ mod tests {
             identify_agent(r"C:\Users\user\muse-bin-0.2.1-R1215.1.exe"),
             Some(Agent::Muse)
         );
+        for executable in ["vibe", "vibe-rs", "mistral-vibe"] {
+            assert_eq!(identify_agent(executable).map(agent_label), Some("vibe"));
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 123,
+                processes: vec![foreground_process(123, executable, &[executable])],
+            };
+            assert_eq!(
+                identify_agent_in_job(&job).map(|(agent, _)| agent_label(agent)),
+                Some("vibe")
+            );
+        }
+        let mut uv = foreground_process(123, "uv", &["uv", "run", "vibe"]);
+        uv.argv0 = Some("vibe-rs".into());
+        let wrapped = crate::platform::ForegroundJob {
+            process_group_id: 123,
+            processes: vec![uv],
+        };
+        assert_eq!(
+            identify_agent_in_job(&wrapped).map(|(agent, _)| agent_label(agent)),
+            Some("vibe")
+        );
+        let shell_command = crate::platform::ForegroundJob {
+            process_group_id: 123,
+            processes: vec![foreground_process(
+                123,
+                "bash",
+                &["bash", "-c", "echo vibe-rs"],
+            )],
+        };
+        assert_eq!(identify_agent_in_job(&shell_command), None);
     }
 
     #[test]
@@ -1081,6 +1118,26 @@ mod tests {
             assert_eq!(parse_canonical_agent_label(label), Some(agent));
             assert_eq!(parse_agent_label(label), Some(agent));
         }
+        assert_eq!(
+            Agent::ALL
+                .iter()
+                .filter(|agent| agent_label(**agent) == "vibe")
+                .count(),
+            1
+        );
+        assert_eq!(
+            Agent::SCREEN_MANIFEST_AGENTS
+                .iter()
+                .filter(|agent| agent_label(**agent) == "vibe")
+                .count(),
+            1
+        );
+        let vibe = parse_agent_label("vibe").expect("Vibe must be a supported agent");
+        for alias in ["vibe-rs", "mistral-vibe", "mistral vibe"] {
+            assert_eq!(parse_agent_label(alias), Some(vibe));
+        }
+        assert_eq!(agent_label(vibe), "vibe");
+        assert_eq!(interactive_agent_executable(vibe), "vibe");
     }
 
     #[test]
@@ -1139,6 +1196,7 @@ mod tests {
             "mastracode"
         ));
         assert!(!Agent::SCREEN_MANIFEST_AGENTS.contains(&Agent::Mastracode));
+        assert!(full_lifecycle_hook_authority("mistral-vibe", "vibe"));
     }
 
     #[test]
