@@ -248,12 +248,12 @@ region = "bottom_non_empty_lines(3)"
 visible_blocker = true
 any = [
   { all = [
-{ contains = ["alpha heading"] },
-{ regex = ['alpha\s+control\s*\z'] },
+    { contains = ["alpha heading"] },
+    { regex = ['alpha\s+control\s*\z'] },
   ] },
   { all = [
-{ contains = ["beta heading"] },
-{ regex = ['beta\s+control\s*\z'] },
+    { contains = ["beta heading"] },
+    { regex = ['beta\s+control\s*\z'] },
   ] },
 ]
 "#,
@@ -786,6 +786,17 @@ fn all_bundled_manifests_parse_and_validate() {
             agent_label(agent)
         );
     }
+    with_manifest_dirs("vibe-interrupt-forms", || {
+        for line in [
+            "Running command (3s Esc to interrupt)",
+            "Running command (3s Ctrl+C to interrupt)",
+            "Running command (3s Esc/Ctrl+C to interrupt)",
+        ] {
+            let result = explain(Agent::Vibe, line);
+            assert_eq!(result.state, AgentState::Working, "{line}");
+            assert!(result.visible_working, "{line}");
+        }
+    });
 }
 
 #[test]

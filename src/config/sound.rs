@@ -132,6 +132,7 @@ impl AgentSoundOverrides {
             Some(Agent::Cline) => self.cline,
             Some(Agent::Omp) => AgentSoundSetting::Default,
             Some(Agent::Mastracode) => AgentSoundSetting::Default,
+            Some(Agent::Vibe) => AgentSoundSetting::Default,
             Some(Agent::OpenCode) => self.open_code,
             Some(Agent::GithubCopilot) => self.github_copilot,
             Some(Agent::Kimi) => self.kimi,
@@ -226,7 +227,13 @@ claude = "on"
         assert_eq!(config.ui.sound.agents.droid, AgentSoundSetting::Off);
         assert_eq!(config.ui.sound.agents.claude, AgentSoundSetting::On);
         assert_eq!(config.ui.sound.agents.pi, AgentSoundSetting::Default);
-        assert_eq!(config.ui.sound.agents.letta, AgentSoundSetting::Default);
+        {
+            assert_eq!(config.ui.sound.agents.letta, AgentSoundSetting::Default);
+            assert_eq!(
+                config.ui.sound.agents.for_agent(Some(Agent::Vibe)),
+                AgentSoundSetting::Default
+            );
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ state = "working"
 priority = 500
 region = "bottom_non_empty_lines(5)"
 visible_working = true
-regex = ['(?i)ctrl\+c to interrupt']
+regex = ['(?i)(?:esc(?:/ctrl\+c)?|ctrl\+c) to interrupt']
 
 [[rules]]
 id = "session_prompt_idle"
