@@ -498,4 +498,21 @@ mod tests {
             assert!(!valid_agent_name(name), "expected {name:?} to be invalid");
         }
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn runtime_hosts_agent_checks_child_pid_when_present() {
+        let _tokio_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = _tokio_runtime.enter();
+        let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        runtime.test_set_child_pid(std::process::id());
+        assert_eq!(runtime.child_pid(), Some(std::process::id()));
+        assert!(!super::runtime_hosts_agent(
+            &runtime,
+            crate::detect::Agent::Vibe
+        ));
+    }
 }

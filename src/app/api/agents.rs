@@ -863,7 +863,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_prompt_focuses_copilot_before_submitting() {
+    async fn agent_prompt_focuses_copilot_and_accepts_hook_reported_vibe() {
         let mut app = app_with_agent();
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;
         let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
@@ -899,6 +899,105 @@ mod tests {
             Bytes::from_static(b"\x1b[200~A != B\x1b[201~")
         );
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
+
+        let mut vibe_app = app_with_agent();
+        let pane_id = vibe_app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = vibe_app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let terminal = vibe_app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_agent_name("vibe-smoke".into());
+        terminal.set_hook_authority_with_session_ref(
+            "mistral-vibe".into(),
+            "vibe".into(),
+            AgentState::Idle,
+            None,
+            Some(
+                crate::agent_resume::AgentSessionRef::id("vibe-prompt-session")
+                    .expect("valid Vibe session ID"),
+            ),
+            Some(1),
+        );
+        let (runtime, mut rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        vibe_app.state.insert_test_runtime(pane_id, runtime);
+
+        let explained = vibe_app.handle_agent_explain(
+            "req-explain".into(),
+            AgentTarget {
+                target: "vibe-smoke".into(),
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&explained).unwrap();
+        let ResponseResult::AgentExplain { explain } = success.result else {
+            panic!("expected agent explanation");
+        };
+        assert_eq!(explain["agent"], "vibe");
+        assert_eq!(explain["state"], "idle");
+        assert_eq!(
+            explain["screen_detection_skip_reason"],
+            "full_lifecycle_hook_authority"
+        );
+
+        let keys = vibe_app.handle_agent_send_keys(
+            "req-keys".into(),
+            AgentSendKeysParams {
+                target: "vibe-smoke".into(),
+                keys: vec!["up".into()],
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&keys).unwrap();
+        assert!(matches!(success.result, ResponseResult::Ok {}));
+        assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\x1b[A"));
+
+        let pane_target = vibe_app.public_pane_id(0, pane_id).unwrap();
+        let prompted = run_deferred_agent_prompt(
+            &mut vibe_app,
+            "req-prompt",
+            AgentPromptParams {
+                target: pane_target,
+                text: "VIBE_PROMPT_TEST".into(),
+                wait: None,
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&prompted).unwrap();
+        assert!(matches!(
+            success.result,
+            ResponseResult::AgentPrompted { .. }
+        ));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Bytes::from_static(b"VIBE_PROMPT_TEST")
+        );
+        assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
+        assert!(rx.try_recv().is_err());
+
+        let mut custom_app = app_with_agent();
+        let pane_id = custom_app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = custom_app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let terminal = custom_app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_agent_name("custom-live".into());
+        terminal.set_hook_authority_with_session_ref(
+            "custom-reporter".into(),
+            "unknown-agent".into(),
+            AgentState::Idle,
+            None,
+            None,
+            Some(1),
+        );
+        let (runtime, mut rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        custom_app.state.insert_test_runtime(pane_id, runtime);
+        let rejected = custom_app.handle_agent_send_keys(
+            "req-custom".into(),
+            AgentSendKeysParams {
+                target: "custom-live".into(),
+                keys: vec!["enter".into()],
+            },
+        );
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&rejected).unwrap();
+        assert_eq!(error.error.code, "agent_not_ready");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

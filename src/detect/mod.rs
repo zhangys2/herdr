@@ -340,17 +340,24 @@ pub fn detect_agent_with_osc(
     )
 }
 
+const FULL_LIFECYCLE_HOOK_AUTHORITIES: &[(&str, &str)] = &[
+    ("mistral-vibe", "vibe"),
+    ("herdr:pi", "pi"),
+    ("herdr:omp", "omp"),
+    ("herdr:mastracode", "mastracode"),
+    ("herdr:opencode", "opencode"),
+    ("herdr:kilo", "kilo"),
+    ("herdr:kimi", "kimi"),
+];
+
 pub(crate) fn full_lifecycle_hook_authority(source: &str, agent_label: &str) -> bool {
-    matches!(
-        (source, agent_label),
-        ("mistral-vibe", "vibe")
-            | ("herdr:pi", "pi")
-            | ("herdr:omp", "omp")
-            | ("herdr:mastracode", "mastracode")
-            | ("herdr:opencode", "opencode")
-            | ("herdr:kilo", "kilo")
-            | ("herdr:kimi", "kimi")
-    )
+    FULL_LIFECYCLE_HOOK_AUTHORITIES.contains(&(source, agent_label))
+}
+
+pub(crate) fn full_lifecycle_hook_source(source: &str) -> bool {
+    FULL_LIFECYCLE_HOOK_AUTHORITIES
+        .iter()
+        .any(|(candidate, _)| *candidate == source)
 }
 
 pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str) -> bool {
@@ -1190,13 +1197,61 @@ mod tests {
     }
 
     #[test]
-    fn mastracode_is_hook_authority_without_screen_manifest() {
+    fn full_lifecycle_vibe_authority_requires_the_exact_pair_and_current_report() {
         assert!(full_lifecycle_hook_authority(
             "herdr:mastracode",
             "mastracode"
         ));
         assert!(!Agent::SCREEN_MANIFEST_AGENTS.contains(&Agent::Mastracode));
-        assert!(full_lifecycle_hook_authority("mistral-vibe", "vibe"));
+        assert!(!full_lifecycle_hook_authority("mistral-vibe", "pi"));
+        assert!(!full_lifecycle_hook_authority("other-source", "vibe"));
+
+        let mut terminal = crate::terminal::TerminalState::new(
+            crate::terminal::TerminalId::alloc(),
+            std::env::temp_dir(),
+        );
+        let session_ref = crate::agent_resume::AgentSessionRef::id("vibe-session")
+            .expect("valid Vibe session ID");
+        let report = terminal.set_hook_authority_with_session_ref(
+            "mistral-vibe".into(),
+            "vibe".into(),
+            AgentState::Idle,
+            None,
+            Some(session_ref.clone()),
+            Some(10),
+        );
+        assert!(report.is_some());
+        assert!(terminal.full_lifecycle_hook_authority_active());
+        assert_eq!(terminal.effective_agent_label(), Some("vibe"));
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Vibe));
+        assert_eq!(terminal.state, AgentState::Idle);
+
+        let stale_report = terminal.set_hook_authority_with_session_ref(
+            "mistral-vibe".into(),
+            "vibe".into(),
+            AgentState::Working,
+            None,
+            Some(session_ref),
+            Some(9),
+        );
+        assert!(stale_report.is_none());
+        assert_eq!(terminal.state, AgentState::Idle);
+
+        let mut mismatched = crate::terminal::TerminalState::new(
+            crate::terminal::TerminalId::alloc(),
+            std::env::temp_dir(),
+        );
+        let _ = mismatched.set_hook_authority_with_session_ref(
+            "mistral-vibe".into(),
+            "pi".into(),
+            AgentState::Idle,
+            None,
+            Some(crate::agent_resume::AgentSessionRef::id("pi-session").unwrap()),
+            Some(1),
+        );
+        assert!(!mismatched.full_lifecycle_hook_authority_active());
+        assert_eq!(mismatched.effective_known_agent(), None);
+        assert_eq!(mismatched.effective_agent_label(), None);
     }
 
     #[test]

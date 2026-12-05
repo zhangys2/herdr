@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn named_targets_follow_terminal_identity_after_pane_and_tab_reordering() {
+    fn named_targets_follow_terminal_identity_and_resolve_hook_reported_vibe() {
         let mut app = test_app();
         app.state = AppState::test_with_adversarial_identity_state();
         let targets = app.terminal_targets();
@@ -226,6 +226,34 @@ mod tests {
             let pane = app.public_pane_id(target.ws_idx, target.pane_id).unwrap();
             assert_eq!(app.resolve_agent_target(&pane).unwrap(), *target);
         }
+
+        let target = &targets[0];
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(target.terminal_id.as_str())
+            .unwrap();
+        terminal.clear_agent_name();
+        terminal.set_detected_state(None, crate::detect::AgentState::Unknown);
+        let session_ref = crate::agent_resume::AgentSessionRef::id("vibe-target-session")
+            .expect("valid Vibe session ID");
+        let report = terminal.set_hook_authority_with_session_ref(
+            "mistral-vibe".into(),
+            "vibe".into(),
+            crate::detect::AgentState::Idle,
+            None,
+            Some(session_ref),
+            Some(10),
+        );
+        assert!(report.is_some());
+        let pane = app.public_pane_id(target.ws_idx, target.pane_id).unwrap();
+        assert_eq!(app.resolve_agent_target(&pane).unwrap(), *target);
+        app.state
+            .terminals
+            .get_mut(target.terminal_id.as_str())
+            .unwrap()
+            .set_agent_name("vibe-live".into());
+        assert_eq!(app.resolve_agent_target("vibe-live").unwrap(), *target);
         app.state.assert_invariants_for_test();
     }
 

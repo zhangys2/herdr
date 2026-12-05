@@ -641,6 +641,10 @@ impl TerminalRuntime {
         (Self(runtime), rx)
     }
 
+    pub(crate) fn test_set_child_pid(&self, pid: u32) {
+        self.0.test_set_child_pid(pid);
+    }
+
     #[cfg(unix)]
     pub(crate) fn test_with_actor(actor: crate::pty::actor::PtyIoActorHandle) -> Self {
         Self(crate::pane::PaneRuntime::test_with_actor(actor))

@@ -1098,8 +1098,13 @@ impl TerminalState {
             }
         }
 
-        if process_present
-            && session_anchored
+        let session_reported_vibe =
+            Self::is_session_reported_vibe_authority(source, agent_label, session_ref.as_ref())
+                && self.detected_agent.is_none()
+                && self.recent_agent_process_exit.is_none()
+                && seq.is_some()
+                && (anchored_session_ref.is_none() || session_anchored);
+        if (process_present && session_anchored || session_reported_vibe)
             && !self
                 .suppressed_full_lifecycle_hook_reports
                 .contains_key(source)
@@ -2144,11 +2149,32 @@ impl TerminalState {
         }
     }
 
+    fn is_session_reported_vibe_authority(
+        source: &str,
+        agent_label: &str,
+        session_ref: Option<&crate::agent_resume::AgentSessionRef>,
+    ) -> bool {
+        crate::detect::full_lifecycle_hook_authority(source, agent_label)
+            && crate::detect::parse_agent_label(agent_label) == Some(Agent::Vibe)
+            && session_ref.is_some()
+    }
+
     fn hook_authority_is_effective(&self, authority: &HookAuthority) -> bool {
-        !crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label)
-            || crate::detect::parse_agent_label(&authority.agent_label).is_none_or(|agent| {
-                self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
-            })
+        if !crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label)
+        {
+            return !crate::detect::full_lifecycle_hook_source(&authority.source);
+        }
+        let Some(agent) = crate::detect::parse_agent_label(&authority.agent_label) else {
+            return true;
+        };
+        let detected_agent_matches = self.detected_agent == Some(agent);
+        let session_reported_vibe = Self::is_session_reported_vibe_authority(
+            &authority.source,
+            &authority.agent_label,
+            authority.session_ref.as_ref(),
+        ) && self.detected_agent.is_none();
+        self.recent_agent_process_exit.is_none()
+            && (detected_agent_matches || session_reported_vibe)
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {
