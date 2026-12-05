@@ -281,3 +281,42 @@ fn prompt_wait_is_sent_as_one_agent_request() {
     server.join().unwrap();
     cleanup_test_base(&base);
 }
+#[test]
+fn agent_new_uses_api_and_reports_structured_session_change() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let server = thread::spawn(move || {
+        let (mut get_stream, get_line) = accept_fake_cli_operation(&listener);
+        let get: serde_json::Value = serde_json::from_str(&get_line).unwrap();
+        assert_eq!(get["method"], "agent.get");
+        assert_eq!(get["params"]["target"], "reviewer");
+        writeln!(get_stream, "{}", serde_json::json!({"id":get["id"],"result":{"type":"agent_info","agent":{"terminal_id":"term_1","name":"reviewer","agent":"vibe","agent_status":"idle","agent_session":{"source":"mistral-vibe","agent":"vibe","kind":"id","value":"old-session"},"workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":true,"revision":0}}})).unwrap();
+        get_stream.flush().unwrap();
+        let (mut new_stream, new_line) = accept_fake_cli_operation(&listener);
+        let new: serde_json::Value = serde_json::from_str(&new_line).unwrap();
+        assert_eq!(new["method"], "agent.new");
+        assert_eq!(new["params"]["target"], "reviewer");
+        assert_eq!(new["params"]["timeout_ms"], 12000);
+        writeln!(new_stream, "{}", serde_json::json!({"id":new["id"],"result":{"type":"agent_info","agent":{"terminal_id":"term_1","name":"reviewer","agent":"vibe","agent_status":"idle","agent_session":{"source":"mistral-vibe","agent":"vibe","kind":"id","value":"new-session"},"workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":true,"revision":1}}})).unwrap();
+        new_stream.flush().unwrap();
+    });
+    let output = run_cli(
+        &socket_path,
+        &["agent", "new", "reviewer", "--timeout=12000"],
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        response["result"]["agent"]["agent_session"]["value"],
+        "new-session"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("session ID changed"));
+    server.join().unwrap();
+    cleanup_test_base(&base);
+}

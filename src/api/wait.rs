@@ -4,8 +4,8 @@ use std::sync::Arc;
 use regex::Regex;
 
 use crate::api::schema::{
-    ErrorBody, ErrorResponse, EventData, EventEnvelope, EventKind, EventMatch, EventsWaitParams,
-    Method, Request, ResponseResult, Subscription, SubscriptionEventData,
+    AgentNewParams, ErrorBody, ErrorResponse, EventData, EventEnvelope, EventKind, EventMatch,
+    EventsWaitParams, Method, Request, ResponseResult, Subscription, SubscriptionEventData,
     SubscriptionEventEnvelope, SuccessResponse,
 };
 use crate::api::server::{
@@ -171,6 +171,327 @@ pub(super) fn wait_for_agent(
         Some(AgentWaitOutcome::Matched(agent)) => agent_wait_success(request_id, *agent).map(Some),
         Some(AgentWaitOutcome::Response(response)) => Ok(Some(response)),
         None => Ok(None),
+    }
+}
+pub(super) fn agent_new(
+    request_id: String,
+    params: AgentNewParams,
+    stream: &mut LocalStream,
+    api_tx: &ApiRequestSender,
+    event_hub: &EventHub,
+    running: &Arc<AtomicBool>,
+) -> std::io::Result<Option<String>> {
+    let started = std::time::Instant::now();
+    if let Err(error) = agent_new_timeout_deadline(&request_id, params.timeout_ms) {
+        return serde_json::to_string(&error)
+            .map(Some)
+            .map_err(std::io::Error::other);
+    }
+    let last_event_sequence = event_hub.current_sequence();
+    let before = match agent_get_for_prompt(
+        &request_id,
+        &params.target,
+        api_tx,
+        params.timeout_ms,
+        started,
+    ) {
+        Ok(agent) => agent,
+        Err(error) => {
+            return serde_json::to_string(&error)
+                .map(Some)
+                .map_err(std::io::Error::other)
+        }
+    };
+    if before.agent.as_deref() != Some("vibe") {
+        return agent_new_error(
+            &request_id,
+            "unsupported_agent_kind",
+            "agent.new is supported only for Mistral Vibe",
+        )
+        .map(Some);
+    }
+    if before.launch_pending {
+        return agent_new_error(&request_id, "agent_not_ready", "agent is still starting")
+            .map(Some);
+    }
+    match before.agent_status {
+        crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done => {}
+        crate::api::schema::AgentStatus::Working => {
+            return agent_new_error(&request_id, "agent_working", "agent is already working")
+                .map(Some)
+        }
+        crate::api::schema::AgentStatus::Blocked => {
+            return agent_new_error(
+                &request_id,
+                "agent_blocked",
+                "agent is blocked and requires interactive input",
+            )
+            .map(Some)
+        }
+        crate::api::schema::AgentStatus::Unknown => {
+            return agent_new_error(&request_id, "agent_not_ready", "agent state is unknown")
+                .map(Some)
+        }
+    };
+    if deadline_reached(params.timeout_ms, started) {
+        return agent_new_timeout_response(&request_id, "timeout", &before).map(Some);
+    }
+    let response = dispatch_to_app_with_caller_timeout(
+        Request {
+            id: request_id.clone(),
+            method: Method::AgentNew(params.clone()),
+        },
+        api_tx,
+        remaining_timeout_ms(params.timeout_ms, started).map(std::time::Duration::from_millis),
+    );
+    let submitted = match agent_from_response(&request_id, &response) {
+        Ok(agent) => agent,
+        Err(error) if error.error.code == "server_unavailable" && params.timeout_ms.is_some() => {
+            let current = match agent_get(&request_id, &params.target, api_tx) {
+                Ok(agent) => agent,
+                Err(error) => return agent_wait_probe_error(error).map(Some),
+            };
+            return agent_new_timeout_response(&request_id, "timeout", &current).map(Some);
+        }
+        Err(error) => {
+            return serde_json::to_string(&error)
+                .map(Some)
+                .map_err(std::io::Error::other)
+        }
+    };
+    if !agent_wait_identity_matches(
+        &submitted,
+        &before.terminal_id,
+        before.name.as_deref().filter(|name| *name == params.target),
+        before.agent.as_deref(),
+    ) {
+        return agent_wait_not_running(request_id).map(Some);
+    }
+    let before_session_id = vibe_session_id(&before).map(str::to_owned);
+    wait_for_agent_new(
+        request_id,
+        params.target,
+        params.timeout_ms,
+        started,
+        before,
+        submitted,
+        before_session_id,
+        last_event_sequence,
+        stream,
+        api_tx,
+        event_hub,
+        running,
+    )
+}
+fn deadline_reached(timeout_ms: Option<u64>, started: std::time::Instant) -> bool {
+    timeout_ms
+        .is_some_and(|timeout_ms| started.elapsed() >= std::time::Duration::from_millis(timeout_ms))
+}
+fn agent_new_timeout_deadline(
+    request_id: &str,
+    timeout_ms: Option<u64>,
+) -> Result<Option<std::time::Instant>, ErrorResponse> {
+    let Some(timeout_ms) = timeout_ms else {
+        return Ok(None);
+    };
+    if timeout_ms == 0 {
+        return Err(ErrorResponse {
+            id: request_id.into(),
+            error: ErrorBody {
+                code: "invalid_agent_timeout".into(),
+                message: "agent.new timeout must be positive and representable".into(),
+            },
+        });
+    }
+    std::time::Instant::now()
+        .checked_add(std::time::Duration::from_millis(timeout_ms))
+        .map(Some)
+        .ok_or_else(|| ErrorResponse {
+            id: request_id.into(),
+            error: ErrorBody {
+                code: "invalid_agent_timeout".into(),
+                message: "agent.new timeout is too large".into(),
+            },
+        })
+}
+fn agent_new_error(request_id: &str, code: &str, message: &str) -> std::io::Result<String> {
+    serde_json::to_string(&ErrorResponse {
+        id: request_id.into(),
+        error: ErrorBody {
+            code: code.into(),
+            message: message.into(),
+        },
+    })
+    .map_err(std::io::Error::other)
+}
+fn agent_new_timeout_response(
+    request_id: &str,
+    code: &str,
+    current: &crate::api::schema::AgentInfo,
+) -> std::io::Result<String> {
+    let status = format!("{:?}", current.agent_status).to_ascii_lowercase();
+    agent_new_error(request_id, code, &format!("Vibe /clear did not reach a confirmed settled state; current status is {status}; input may already have been submitted"))
+}
+fn vibe_session_id(agent: &crate::api::schema::AgentInfo) -> Option<&str> {
+    let session = agent.agent_session.as_ref()?;
+    if session.source != "mistral-vibe"
+        || session.agent != "vibe"
+        || session.kind != crate::agent_resume::AgentSessionRefKind::Id
+    {
+        return None;
+    }
+    Some(&session.value)
+}
+fn vibe_session_changed(before: Option<&str>, after: &crate::api::schema::AgentInfo) -> bool {
+    before
+        .zip(vibe_session_id(after))
+        .is_some_and(|(before, after)| before != after)
+}
+fn wait_for_agent_new(
+    request_id: String,
+    target: String,
+    timeout_ms: Option<u64>,
+    started: std::time::Instant,
+    before: crate::api::schema::AgentInfo,
+    mut current: crate::api::schema::AgentInfo,
+    before_session_id: Option<String>,
+    mut last_event_sequence: u64,
+    stream: &mut LocalStream,
+    api_tx: &ApiRequestSender,
+    event_hub: &EventHub,
+    running: &Arc<AtomicBool>,
+) -> std::io::Result<Option<String>> {
+    let pane_id = before.pane_id.clone();
+    let expected_name = before
+        .name
+        .as_deref()
+        .filter(|name| *name == target)
+        .map(str::to_owned);
+    let expected_agent = before.agent.clone();
+    let initial_working = current.agent_status == crate::api::schema::AgentStatus::Working;
+    let effect_deadline = (!initial_working).then(|| {
+        std::time::Instant::now() + std::time::Duration::from_millis(AGENT_PROMPT_EFFECT_TIMEOUT_MS)
+    });
+    let mut observed_working = initial_working;
+    let mut should_probe = true;
+    loop {
+        if should_stop_connection(stream, running)? {
+            return Ok(None);
+        }
+        for (sequence, event) in event_hub.events_after(last_event_sequence) {
+            last_event_sequence = sequence;
+            match event.data {
+                EventData::PaneAgentStatusChanged {
+                    pane_id: event_pane,
+                    ..
+                } if event_pane == pane_id => should_probe = true,
+                EventData::PaneUpdated { pane } if pane.pane_id == pane_id => should_probe = true,
+                EventData::PaneAgentDetected {
+                    pane_id: event_pane,
+                    released,
+                    ..
+                } if event_pane == pane_id => {
+                    if released {
+                        return agent_wait_not_running(request_id)
+                            .map(AgentWaitOutcome::Response)
+                            .map(|outcome| match outcome {
+                                AgentWaitOutcome::Response(response) => Some(response),
+                                _ => None,
+                            });
+                    }
+                    should_probe = true;
+                }
+                EventData::PaneMoved {
+                    previous_pane_id, ..
+                } if previous_pane_id == pane_id => {
+                    return agent_wait_not_running(request_id).map(Some)
+                }
+                EventData::PaneClosed {
+                    pane_id: event_pane,
+                    ..
+                }
+                | EventData::PaneExited {
+                    pane_id: event_pane,
+                    ..
+                } if event_pane == pane_id => return agent_wait_not_running(request_id).map(Some),
+                _ => {}
+            }
+        }
+        if should_probe {
+            current = match agent_get(&request_id, &target, api_tx) {
+                Ok(agent) => agent,
+                Err(error) => return agent_wait_probe_error(error).map(Some),
+            };
+            if !agent_wait_identity_matches(
+                &current,
+                &before.terminal_id,
+                expected_name.as_deref(),
+                expected_agent.as_deref(),
+            ) {
+                return agent_wait_not_running(request_id).map(Some);
+            }
+            match current.agent_status {
+                crate::api::schema::AgentStatus::Working => observed_working = true,
+                crate::api::schema::AgentStatus::Blocked => {
+                    return agent_new_error(
+                        &request_id,
+                        "agent_blocked",
+                        "Vibe became blocked while processing /clear",
+                    )
+                    .map(Some)
+                }
+                crate::api::schema::AgentStatus::Unknown => {
+                    return agent_new_error(
+                        &request_id,
+                        "agent_not_ready",
+                        "Vibe state became unknown while processing /clear",
+                    )
+                    .map(Some)
+                }
+                crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done
+                    if observed_working
+                        || vibe_session_changed(before_session_id.as_deref(), &current) =>
+                {
+                    return agent_wait_success(request_id, current).map(Some)
+                }
+                _ => {}
+            }
+            should_probe = false;
+        }
+        if deadline_reached(timeout_ms, started) {
+            let final_agent = match agent_get(&request_id, &target, api_tx) {
+                Ok(agent) => agent,
+                Err(error) => return agent_wait_probe_error(error).map(Some),
+            };
+            if !agent_wait_identity_matches(
+                &final_agent,
+                &before.terminal_id,
+                expected_name.as_deref(),
+                expected_agent.as_deref(),
+            ) {
+                return agent_wait_not_running(request_id).map(Some);
+            }
+            return agent_new_timeout_response(&request_id, "timeout", &final_agent).map(Some);
+        }
+        if !observed_working
+            && effect_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            let final_agent = match agent_get(&request_id, &target, api_tx) {
+                Ok(agent) => agent,
+                Err(error) => return agent_wait_probe_error(error).map(Some),
+            };
+            if !agent_wait_identity_matches(
+                &final_agent,
+                &before.terminal_id,
+                expected_name.as_deref(),
+                expected_agent.as_deref(),
+            ) {
+                return agent_wait_not_running(request_id).map(Some);
+            }
+            return agent_new_timeout_response(&request_id, "agent_new_unconfirmed", &final_agent)
+                .map(Some);
+        }
+        std::thread::sleep(CONNECTION_POLL_INTERVAL);
     }
 }
 
@@ -850,5 +1171,16 @@ mod tests {
         let unavailable: ErrorResponse = serde_json::from_str(&unavailable).unwrap();
         assert_eq!(unavailable.id, "wait");
         assert_eq!(unavailable.error.code, "server_unavailable");
+    }
+    #[test]
+    fn agent_new_rejects_zero_timeouts_and_allows_no_timeout() {
+        assert_eq!(
+            agent_new_timeout_deadline("new", Some(0))
+                .unwrap_err()
+                .error
+                .code,
+            "invalid_agent_timeout"
+        );
+        assert!(agent_new_timeout_deadline("new", None).unwrap().is_none());
     }
 }

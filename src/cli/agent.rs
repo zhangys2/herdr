@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentInfo, AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams,
+    AgentSendKeysParams, AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, EmptyParams,
+    ErrorBody, ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -50,6 +50,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
+        Operation::New(params) => agent_new(params),
         Operation::List => agent_list(),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
@@ -599,6 +600,106 @@ fn agent_prompt(params: AgentPromptParams) -> std::io::Result<i32> {
     })?;
     super::print_response(&response)
 }
+fn agent_new(params: AgentNewParams) -> std::io::Result<i32> {
+    let request_id = "cli:agent:new";
+    if params.timeout_ms.is_some_and(|timeout_ms| {
+        timeout_ms == 0
+            || Instant::now()
+                .checked_add(Duration::from_millis(timeout_ms))
+                .is_none()
+    }) {
+        return super::print_response(&cli_agent_error(
+            request_id,
+            "invalid_agent_timeout",
+            "agent.new timeout must be positive and representable",
+        ));
+    }
+    let before_response = resolve_agent_target(&params.target, "cli:agent:new:before")?;
+    let Some(before) = agent_info_from_response(&before_response) else {
+        return super::print_response(&before_response);
+    };
+    if before.agent.as_deref() != Some("vibe") {
+        return super::print_response(&cli_agent_error(
+            request_id,
+            "unsupported_agent_kind",
+            "agent.new is supported only for Mistral Vibe",
+        ));
+    }
+    if before.launch_pending {
+        return super::print_response(&cli_agent_error(
+            request_id,
+            "agent_not_ready",
+            "agent is still starting",
+        ));
+    }
+    let status_error = match before.agent_status {
+        AgentStatus::Idle | AgentStatus::Done => None,
+        AgentStatus::Working => Some(("agent_working", "agent is already working")),
+        AgentStatus::Blocked => Some((
+            "agent_blocked",
+            "agent is blocked and requires interactive input",
+        )),
+        AgentStatus::Unknown => Some(("agent_not_ready", "agent state is unknown")),
+    };
+    if let Some((code, message)) = status_error {
+        return super::print_response(&cli_agent_error(request_id, code, message));
+    }
+    let response = match super::send_request(&Request {
+        id: request_id.into(),
+        method: Method::AgentNew(params.clone()),
+    }) {
+        Ok(response) => response,
+        Err(err) => {
+            eprintln!("agent.new outcome is unknown; not resubmitting");
+            print_agent_new_final_state(&params.target);
+            return Err(err);
+        }
+    };
+    let Some(after) = agent_info_from_response(&response) else {
+        let code = response["error"]["code"].as_str().unwrap_or_default();
+        let result = super::print_response(&response)?;
+        if matches!(code, "timeout" | "agent_new_unconfirmed") {
+            print_agent_new_final_state(&params.target);
+        }
+        return Ok(result);
+    };
+    let result = super::print_response(&response)?;
+    if result == 0 {
+        match vibe_session_change(&before, &after) { Some(true) => eprintln!("Vibe /clear settled; session ID changed."), Some(false) => eprintln!("Vibe /clear settled; session ID unchanged; new session unconfirmed."), None => eprintln!("Vibe /clear settled; structured Vibe session ID unavailable; new session unconfirmed."), }
+    }
+    Ok(result)
+}
+fn agent_info_from_response(response: &serde_json::Value) -> Option<AgentInfo> {
+    if response.get("error").is_some() {
+        return None;
+    }
+    serde_json::from_value(response["result"]["agent"].clone()).ok()
+}
+fn vibe_session_id(agent: &AgentInfo) -> Option<&str> {
+    let session = agent.agent_session.as_ref()?;
+    if session.source != "mistral-vibe"
+        || session.agent != "vibe"
+        || session.kind != crate::agent_resume::AgentSessionRefKind::Id
+    {
+        return None;
+    }
+    Some(&session.value)
+}
+fn vibe_session_change(before: &AgentInfo, after: &AgentInfo) -> Option<bool> {
+    Some(vibe_session_id(before)?.ne(vibe_session_id(after)?))
+}
+fn print_agent_new_final_state(target: &str) {
+    match resolve_agent_target(target, "cli:agent:new:final") {
+        Ok(response) => match agent_info_from_response(&response) {
+            Some(agent) => eprintln!(
+                "final pane state: {}",
+                serde_json::to_string(&agent).unwrap_or_else(|_| "unavailable".into())
+            ),
+            None => eprintln!("final pane state unavailable: {response}"),
+        },
+        Err(err) => eprintln!("final pane state unavailable: {err}"),
+    }
+}
 
 fn agent_send_keys(params: AgentSendKeysParams) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
@@ -613,4 +714,48 @@ fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
         method: Method::AgentRead(params),
     })?;
     super::print_read_response(&response)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn agent(session: Option<serde_json::Value>) -> crate::api::schema::AgentInfo {
+        let mut value = serde_json::json!({"terminal_id":"term_1","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":true,"revision":0});
+        if let Some(session) = session {
+            value["agent_session"] = session;
+        }
+        serde_json::from_value(value).unwrap()
+    }
+    fn vibe_session(id: &str) -> serde_json::Value {
+        serde_json::json!({"source":"mistral-vibe","agent":"vibe","kind":"id","value":id})
+    }
+    #[test]
+    fn new_session_confirmation_uses_only_structured_vibe_ids() {
+        assert_eq!(
+            vibe_session_change(
+                &agent(Some(vibe_session("old"))),
+                &agent(Some(vibe_session("new")))
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            vibe_session_change(
+                &agent(Some(vibe_session("same"))),
+                &agent(Some(vibe_session("same")))
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            vibe_session_change(&agent(None), &agent(Some(vibe_session("new")))),
+            None
+        );
+        assert_eq!(
+            vibe_session_change(
+                &agent(Some(
+                    serde_json::json!({"source":"herdr:codex","agent":"codex","kind":"id","value":"old"})
+                )),
+                &agent(Some(vibe_session("new")))
+            ),
+            None
+        );
+    }
 }
