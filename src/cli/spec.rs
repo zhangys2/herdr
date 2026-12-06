@@ -667,6 +667,12 @@ mod tests {
         assert!(agent_start
             .get_arguments()
             .any(|arg| arg.get_id() == "agent_args"));
+        assert!(
+            option_values(agent_start, "kind")
+                .iter()
+                .any(|value| value == "vibe"),
+            "agent start help must list Vibe"
+        );
     }
 
     fn long_help(path: &[&str]) -> String {

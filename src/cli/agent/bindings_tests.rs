@@ -148,6 +148,26 @@ fn agent_projection_raw_vectors_and_start_defaults() {
         ]),
         serde_json::json!({"name":"name", "kind":"codex", "pane_id":"1", "timeout_ms":0, "args":["--help","two words","","--"]})
     );
+    assert_eq!(
+        params(&[
+            "start",
+            "vibe-agent",
+            "--kind",
+            "vibe",
+            "--pane",
+            "w1:p1",
+            "--",
+            "--resume",
+            "vibe-session",
+            "--model",
+            "large",
+            "two words"
+        ]),
+        serde_json::json!({
+            "name": "vibe-agent", "kind": "vibe", "pane_id": "w1:p1",
+            "args": ["--resume", "vibe-session", "--model", "large", "two words"]
+        })
+    );
 }
 
 #[test]
