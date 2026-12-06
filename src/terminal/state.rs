@@ -2476,11 +2476,9 @@ impl TerminalState {
         self.metadata_report_agents.clear();
         self.suppressed_full_lifecycle_hook_reports.clear();
         self.stale_full_lifecycle_hook_sessions.clear();
-        if self.state != AgentState::Unknown {
-            self.last_agent_state_change_at = Some(Self::unix_epoch_millis());
-        }
         self.state = AgentState::Unknown;
         self.last_agent_state_change_seq = None;
+        self.last_agent_state_change_at = None;
         self.last_agent_completion_seq = None;
         self.launch_argv = None;
         self.respawn_shell_on_exit = false;
@@ -2697,6 +2695,7 @@ mod tests {
         let release = terminal.clear_self_reported_agent(reported_at).unwrap();
         assert!(release.agent_released);
         assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.last_agent_state_change_at, None);
     }
 
     #[test]
@@ -2765,6 +2764,7 @@ mod tests {
         assert!(terminal.reconcile_managed_agent_at(now + Duration::from_millis(101), false));
         assert!(terminal.managed_agent_interactive_ready());
         assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.last_agent_state_change_at, None);
         terminal.observe_codex_prompt_ready(false);
         assert!(terminal.managed_agent_interactive_ready());
 
@@ -4552,6 +4552,7 @@ mod tests {
         assert_eq!(terminal.fallback_state, AgentState::Unknown);
         assert_eq!(terminal.effective_agent_label(), None);
         assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.last_agent_state_change_at, None);
     }
 
     #[test]
@@ -4572,6 +4573,7 @@ mod tests {
         assert_eq!(terminal.detected_agent, None);
         assert_eq!(terminal.effective_agent_label(), None);
         assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.last_agent_state_change_at, None);
     }
 
     #[test]
@@ -6421,9 +6423,13 @@ mod tests {
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
         terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
 
+        terminal.record_agent_state_change(1);
+        assert!(terminal.last_agent_state_change_at.is_some());
+
         terminal.clear_agent_runtime_identity_after_respawn();
 
         assert_eq!(terminal.state, AgentState::Unknown);
+        assert_eq!(terminal.last_agent_state_change_at, None);
         assert!(terminal.detected_agent.is_none());
         assert!(terminal.agent_name.is_none());
         assert!(terminal.persisted_agent_session.is_none());

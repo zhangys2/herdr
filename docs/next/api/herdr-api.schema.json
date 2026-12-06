@@ -6595,6 +6595,7 @@
               "type": "boolean"
             },
             "last_state_change_at": {
+              "description": "The Unix epoch timestamp in milliseconds of the most recent agent state transition.\nOmitted until the first state transition is recorded.",
               "format": "uint64",
               "minimum": 0,
               "type": [
