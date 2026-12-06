@@ -1767,7 +1767,7 @@ impl AppState {
         if change.previous_state != change.state {
             self.next_agent_state_change_seq += 1;
             if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
-                terminal.last_agent_state_change_seq = Some(self.next_agent_state_change_seq);
+                terminal.record_agent_state_change(self.next_agent_state_change_seq);
                 terminal.last_agent_completion_seq = (!suppress_completion
                     && is_completion_transition(&change))
                 .then_some(self.next_agent_state_change_seq);
@@ -3121,6 +3121,36 @@ mod tests {
 
         let pane = state.workspaces[1].panes.get(&bg_pane_id).unwrap();
         assert!(pane.seen);
+    }
+    #[test]
+    fn last_agent_state_change_timestamp_updates_only_on_status_transition() {
+        let mut app = app_with_workspaces(&["workspace"]);
+        let pane_id = app.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.workspaces[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        app.terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .last_agent_state_change_at = Some(1);
+        let state_event = |state| AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Pi),
+            state,
+            visible_blocker: state == AgentState::Blocked,
+            visible_working: state == AgentState::Working,
+            process_exited: false,
+            observed_at: std::time::Instant::now(),
+        };
+        app.handle_app_event(state_event(AgentState::Idle));
+        let terminal = &app.terminals[&terminal_id];
+        let changed_at = terminal.last_agent_state_change_at.unwrap();
+        assert!(changed_at > 1);
+        let changed_seq = terminal.last_agent_state_change_seq;
+        app.handle_app_event(state_event(AgentState::Idle));
+        let terminal = &app.terminals[&terminal_id];
+        assert_eq!(terminal.last_agent_state_change_at, Some(changed_at));
+        assert_eq!(terminal.last_agent_state_change_seq, changed_seq);
     }
 
     fn assert_completion_guard_sequence(

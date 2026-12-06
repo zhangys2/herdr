@@ -6594,6 +6594,14 @@
             "interactive_ready": {
               "type": "boolean"
             },
+            "last_state_change_at": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "launch_pending": {
               "type": "boolean"
             },

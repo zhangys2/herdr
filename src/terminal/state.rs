@@ -164,6 +164,7 @@ pub struct TerminalState {
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
+    pub last_agent_state_change_at: Option<u64>,
 }
 
 impl TerminalState {
@@ -206,9 +207,21 @@ impl TerminalState {
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
             restore_error: None,
+            last_agent_state_change_at: Some(Self::unix_epoch_millis()),
         }
     }
 
+    pub(crate) fn record_agent_state_change(&mut self, sequence: u64) {
+        self.last_agent_state_change_seq = Some(sequence);
+        self.last_agent_state_change_at = Some(Self::unix_epoch_millis());
+    }
+    fn unix_epoch_millis() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64
+    }
     pub fn set_detected_agent_process_at(
         &mut self,
         agent: Agent,
@@ -2463,6 +2476,9 @@ impl TerminalState {
         self.metadata_report_agents.clear();
         self.suppressed_full_lifecycle_hook_reports.clear();
         self.stale_full_lifecycle_hook_sessions.clear();
+        if self.state != AgentState::Unknown {
+            self.last_agent_state_change_at = Some(Self::unix_epoch_millis());
+        }
         self.state = AgentState::Unknown;
         self.last_agent_state_change_seq = None;
         self.last_agent_completion_seq = None;
