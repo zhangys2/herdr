@@ -207,7 +207,7 @@ impl TerminalState {
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
             restore_error: None,
-            last_agent_state_change_at: Some(Self::unix_epoch_millis()),
+            last_agent_state_change_at: None,
         }
     }
 

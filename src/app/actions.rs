@@ -3129,10 +3129,7 @@ mod tests {
         let terminal_id = app.workspaces[0].panes[&pane_id]
             .attached_terminal_id
             .clone();
-        app.terminals
-            .get_mut(&terminal_id)
-            .unwrap()
-            .last_agent_state_change_at = Some(1);
+        assert_eq!(app.terminals[&terminal_id].last_agent_state_change_at, None);
         let state_event = |state| AppEvent::StateChanged {
             pane_id,
             agent: Some(Agent::Pi),
@@ -3145,7 +3142,6 @@ mod tests {
         app.handle_app_event(state_event(AgentState::Idle));
         let terminal = &app.terminals[&terminal_id];
         let changed_at = terminal.last_agent_state_change_at.unwrap();
-        assert!(changed_at > 1);
         let changed_seq = terminal.last_agent_state_change_seq;
         app.handle_app_event(state_event(AgentState::Idle));
         let terminal = &app.terminals[&terminal_id];
