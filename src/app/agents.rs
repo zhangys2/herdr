@@ -64,6 +64,7 @@ impl App {
     pub(super) fn agent_info_for_target(
         &self,
         target: &str,
+        include_busy_children: bool,
     ) -> Result<crate::api::schema::AgentInfo, TerminalTargetError> {
         let resolved = self.resolve_agent_target(target)?;
         let mut agent = self
@@ -71,7 +72,9 @@ impl App {
             .ok_or_else(|| TerminalTargetError::NotFound {
                 target: target.to_string(),
             })?;
-        agent.busy_children = self.agent_busy_children(resolved.ws_idx, resolved.pane_id);
+        if include_busy_children {
+            agent.busy_children = self.agent_busy_children(resolved.ws_idx, resolved.pane_id);
+        }
         Ok(agent)
     }
 

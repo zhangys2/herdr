@@ -568,6 +568,7 @@ fn agent_get(
             id: format!("{request_id}:agent"),
             method: Method::AgentGet(crate::api::schema::AgentTarget {
                 target: target.to_string(),
+                metadata_only: true,
             }),
         },
         api_tx,
@@ -587,6 +588,7 @@ fn agent_get_for_prompt(
         id: format!("{request_id}:agent"),
         method: Method::AgentGet(crate::api::schema::AgentTarget {
             target: target.to_string(),
+            metadata_only: true,
         }),
     };
     let remaining_ms = remaining_timeout_ms(total_timeout_ms, started);

@@ -1707,6 +1707,7 @@ mod tests {
             id: "agent_explain".into(),
             method: crate::api::schema::Method::AgentExplain(crate::api::schema::AgentTarget {
                 target,
+                metadata_only: false,
             }),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -1754,6 +1755,7 @@ mod tests {
             id: "agent_explain_omp".into(),
             method: crate::api::schema::Method::AgentExplain(crate::api::schema::AgentTarget {
                 target,
+                metadata_only: false,
             }),
         });
         let response: serde_json::Value = serde_json::from_str(&response).unwrap();

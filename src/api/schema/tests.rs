@@ -295,6 +295,7 @@ fn request_round_trips_for_agent_explain() {
         id: "req_agent_explain".into(),
         method: Method::AgentExplain(AgentTarget {
             target: "agent-1".into(),
+            metadata_only: false,
         }),
     };
 

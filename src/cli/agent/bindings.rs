@@ -186,6 +186,7 @@ pub(crate) fn wait_presence() -> Input<Option<crate::api::schema::AgentPromptWai
 cli_projection! {
     pub(crate) TargetProjection for AgentTarget {
         target => Field::new(String::new()).input(target()),
+        metadata_only => Field::new(false),
     }
 }
 

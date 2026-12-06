@@ -3507,6 +3507,18 @@ mod tests {
 
     #[test]
     fn busy_children_excludes_terminated_exit_code_259() {
+        let mut live_child = Command::new("cmd.exe")
+            .args(["/D", "/Q", "/C", "set /p value="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn live cmd");
+        let live_pid = live_child.id();
+        assert!(super::process_is_running(live_pid));
+        live_child.kill().expect("terminate live cmd");
+        live_child.wait().expect("wait for live cmd");
+
         let mut child = Command::new("cmd.exe")
             .args(["/C", "exit 259"])
             .spawn()
@@ -3515,6 +3527,11 @@ mod tests {
         let status = child.wait().expect("wait for child");
 
         assert_eq!(status.code(), Some(super::STILL_ACTIVE as i32));
+        assert!(super::ProcessHandle::open(
+            pid,
+            super::PROCESS_QUERY_LIMITED_INFORMATION | super::PROCESS_SYNCHRONIZE
+        )
+        .is_some());
         assert!(!super::process_is_running(pid));
     }
 
@@ -4600,6 +4617,10 @@ mod tests {
 
         assert_eq!(job.process_group_id, 20);
         assert_eq!(job.processes[0].name, "launcher.exe");
+        assert_eq!(
+            super::session_processes_from_snapshot(10, &snapshot),
+            vec![10]
+        );
     }
 
     #[test]

@@ -54,6 +54,9 @@ pub struct TabTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentTarget {
     pub target: String,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) metadata_only: bool,
 }
 
 crate::cli::projection::cli_params! {

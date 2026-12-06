@@ -2709,6 +2709,7 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
             id: "focus-first-agent".into(),
             method: crate::api::schema::Method::AgentFocus(crate::api::schema::AgentTarget {
                 target: first_pane_id.clone(),
+                metadata_only: false,
             }),
         },
         respond_to,

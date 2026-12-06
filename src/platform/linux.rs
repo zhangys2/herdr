@@ -374,17 +374,18 @@ fn foreground_job_from_members(
     running_inside_wsl: bool,
     mut read_argv: impl FnMut(u32) -> Option<Vec<String>>,
 ) -> Option<ForegroundJob> {
+    // On WSL, only inspect cmdline for wrappers when the group already contains a
+    // process whose comm identifies a supported agent; otherwise the remote read
+    // is pure risk with no identification benefit.
+    let has_known_agent = members.iter().any(|member| {
+        crate::detect::identify_agent(&member.comm).is_some()
+    });
     let processes = members
         .into_iter()
         .map(|member| {
-            // Reading procfs cmdline enters access_remote_vm. On WSL, that read can
-            // block indefinitely while a multithreaded process is exiting. A state
-            // check alone has a race, so WSL uses the cheap comm-based identity when
-            // it already identifies a supported agent without inspecting cmdline.
-            let argv =
-                process_allows_remote_memory_read(member.state, &member.comm, running_inside_wsl)
-                    .then(|| read_argv(member.pid))
-                    .flatten();
+            let allow_read = process_allows_remote_memory_read(member.state, &member.comm, running_inside_wsl)
+                && (!running_inside_wsl || has_known_agent);
+            let argv = allow_read.then(|| read_argv(member.pid)).flatten();
             ForegroundProcess {
                 pid: member.pid,
                 name: member.comm,
@@ -1697,6 +1698,35 @@ mod tests {
         assert_eq!(job.processes[0].name, "codex");
         assert_eq!(job.processes[0].argv, None);
         assert_eq!(job.processes[1].argv, Some(vec!["process-201".to_string()]));
+    }
+
+    #[test]
+    fn busy_children_wsl_path_does_not_read_unknown_cmdline() {
+        let argv_reads = std::cell::RefCell::new(Vec::new());
+        let job = super::foreground_job_from_members(
+            200,
+            vec![
+                super::ProcGroupMember {
+                    pid: 200,
+                    comm: "node".to_string(),
+                    state: 'S',
+                },
+                super::ProcGroupMember {
+                    pid: 201,
+                    comm: "node".to_string(),
+                    state: 'S',
+                },
+            ],
+            true,
+            |pid| {
+                argv_reads.borrow_mut().push(pid);
+                Some(vec!["codex".to_string()])
+            },
+        )
+        .unwrap();
+
+        assert!(argv_reads.into_inner().is_empty());
+        assert!(crate::detect::identify_agent_process_in_job(&job).is_none());
     }
 
     #[test]
