@@ -324,6 +324,29 @@ fn agent_new_error(request_id: &str, code: &str, message: &str) -> std::io::Resu
     })
     .map_err(std::io::Error::other)
 }
+fn agent_new_effect_deadline_response(
+    request_id: &str,
+    current: crate::api::schema::AgentInfo,
+) -> std::io::Result<String> {
+    match current.agent_status {
+        crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done => {
+            agent_wait_success(request_id.to_owned(), current)
+        }
+        crate::api::schema::AgentStatus::Blocked => agent_new_error(
+            request_id,
+            "agent_blocked",
+            "Vibe became blocked while processing /clear",
+        ),
+        crate::api::schema::AgentStatus::Unknown => agent_new_error(
+            request_id,
+            "agent_not_ready",
+            "Vibe state became unknown while processing /clear",
+        ),
+        crate::api::schema::AgentStatus::Working => {
+            agent_new_timeout_response(request_id, "agent_new_unconfirmed", &current)
+        }
+    }
+}
 fn agent_new_timeout_response(
     request_id: &str,
     code: &str,
@@ -488,8 +511,7 @@ fn wait_for_agent_new(
             ) {
                 return agent_wait_not_running(request_id).map(Some);
             }
-            return agent_new_timeout_response(&request_id, "agent_new_unconfirmed", &final_agent)
-                .map(Some);
+            return agent_new_effect_deadline_response(&request_id, final_agent).map(Some);
         }
         std::thread::sleep(CONNECTION_POLL_INTERVAL);
     }
@@ -1182,5 +1204,32 @@ mod tests {
             "invalid_agent_timeout"
         );
         assert!(agent_new_timeout_deadline("new", None).unwrap().is_none());
+    }
+    #[test]
+    fn agent_new_effect_deadline_accepts_settled_idle_or_done() {
+        fn agent(status: crate::api::schema::AgentStatus) -> crate::api::schema::AgentInfo {
+            serde_json::from_value(serde_json::json!({"terminal_id":"term","agent":"vibe","agent_status":status,"workspace_id":"workspace","tab_id":"tab","pane_id":"pane","focused":false,"revision":0})).unwrap()
+        }
+        for status in [
+            crate::api::schema::AgentStatus::Idle,
+            crate::api::schema::AgentStatus::Done,
+        ] {
+            let response = agent_new_effect_deadline_response("new", agent(status)).unwrap();
+            let success: SuccessResponse = serde_json::from_str(&response)
+                .expect("settled status succeeds after the effect deadline");
+            assert_eq!(success.id, "new");
+            let ResponseResult::AgentInfo { agent } = success.result else {
+                panic!("expected settled agent info");
+            };
+            assert_eq!(agent.agent_status, status);
+        }
+        for (status, expected_code) in [
+            (crate::api::schema::AgentStatus::Blocked, "agent_blocked"),
+            (crate::api::schema::AgentStatus::Unknown, "agent_not_ready"),
+        ] {
+            let response = agent_new_effect_deadline_response("new", agent(status)).unwrap();
+            let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(error.error.code, expected_code);
+        }
     }
 }
