@@ -2816,6 +2816,12 @@ pub fn process_exists(pid: u32) -> bool {
     ok && exit_code == STILL_ACTIVE
 }
 
+/// True while `pid` can still run; a finished process is already excluded by
+/// `process_exists`.
+pub fn process_is_running(pid: u32) -> bool {
+    process_exists(pid)
+}
+
 static LAST_CLIPBOARD_WRITE_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 pub fn write_clipboard(bytes: &[u8]) -> bool {

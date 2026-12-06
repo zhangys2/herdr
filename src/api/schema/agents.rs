@@ -248,6 +248,12 @@ pub struct AgentInfo {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_cwd: Option<String>,
+    /// Running processes in the pane's session other than its shell and the
+    /// agent process, such as background commands. Includes the agent's own
+    /// helper processes. Only present on `agent.get` while the agent process is
+    /// identified; omitted otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_children: Option<u32>,
     pub revision: u64,
 }
 

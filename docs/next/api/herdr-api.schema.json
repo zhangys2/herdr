@@ -6561,6 +6561,15 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "busy_children": {
+              "description": "Running processes in the pane's session other than its shell and the\nagent process, such as background commands. Includes the agent's own\nhelper processes. Only present on `agent.get` while the agent process is\nidentified; omitted otherwise.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "completion_seq": {
               "description": "The current idle transition completed work, independently of who has viewed it.",
               "format": "uint64",

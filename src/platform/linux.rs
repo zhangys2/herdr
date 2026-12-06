@@ -852,6 +852,12 @@ pub fn process_exists(pid: u32) -> bool {
     }
 }
 
+/// True while `pid` can still run. Unlike `process_exists`, an unreaped zombie
+/// or dead entry does not count.
+pub fn process_is_running(pid: u32) -> bool {
+    process_job_stat(pid).is_some_and(|stat| !matches!(stat.state, 'Z' | 'X' | 'x'))
+}
+
 pub fn write_clipboard(bytes: &[u8]) -> bool {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
     for command in clipboard_commands() {
@@ -1177,6 +1183,28 @@ mod tests {
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    #[test]
+    fn process_is_running_excludes_zombies_but_process_exists_does_not() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("child");
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while process_is_running(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let zombie = process_job_stat(pid).is_some_and(|stat| stat.state == 'Z');
+        let exists = process_exists(pid);
+        let running = process_is_running(pid);
+        let _ = child.wait();
+        assert!(zombie, "test must observe an unreaped zombie");
+        assert!(exists, "process_exists keeps reporting unreaped entries");
+        assert!(!running);
+        assert!(process_is_running(std::process::id()));
+        assert!(!process_is_running(0));
     }
 
     #[test]

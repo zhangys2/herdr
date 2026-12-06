@@ -1206,6 +1206,12 @@ pub fn process_exists(pid: u32) -> bool {
     }
 }
 
+/// True while `pid` can still run. Unlike `process_exists`, an unreaped zombie
+/// does not count.
+pub fn process_is_running(pid: u32) -> bool {
+    process_bsdinfo(pid).is_some_and(|info| info.pbi_status != libc::SZOMB)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
