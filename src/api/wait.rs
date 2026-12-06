@@ -222,7 +222,13 @@ pub(super) fn agent_new(
                 Ok(agent) => agent,
                 Err(error) => return agent_wait_probe_error(error).map(Some),
             };
-            return agent_new_timeout_response(&request_id, "timeout", &current).map(Some);
+            return agent_new_timeout_response(
+                &request_id,
+                "timeout",
+                &current,
+                before.session_id(),
+            )
+            .map(Some);
         }
         Err(error) => {
             return serde_json::to_string(&error)
@@ -266,11 +272,20 @@ fn agent_new_error(request_id: &str, code: &str, message: &str) -> std::io::Resu
 
 fn agent_new_effect_deadline_response(
     request_id: &str,
+    before_session_id: Option<&str>,
     current: crate::api::schema::AgentInfo,
 ) -> std::io::Result<String> {
+    if agent_new_session_confirmed(before_session_id, &current) {
+        return agent_wait_success(request_id.to_owned(), current);
+    }
     match current.agent_status {
         crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done => {
-            agent_new_timeout_response(request_id, "agent_new_unconfirmed", &current)
+            agent_new_timeout_response(
+                request_id,
+                "agent_new_unconfirmed",
+                &current,
+                before_session_id,
+            )
         }
         crate::api::schema::AgentStatus::Blocked => agent_new_error(
             request_id,
@@ -282,9 +297,12 @@ fn agent_new_effect_deadline_response(
             "agent_not_ready",
             "agent state became unknown while starting a new conversation",
         ),
-        crate::api::schema::AgentStatus::Working => {
-            agent_new_timeout_response(request_id, "agent_new_unconfirmed", &current)
-        }
+        crate::api::schema::AgentStatus::Working => agent_new_timeout_response(
+            request_id,
+            "agent_new_unconfirmed",
+            &current,
+            before_session_id,
+        ),
     }
 }
 
@@ -292,7 +310,11 @@ fn agent_new_timeout_response(
     request_id: &str,
     code: &str,
     current: &crate::api::schema::AgentInfo,
+    before_session_id: Option<&str>,
 ) -> std::io::Result<String> {
+    if agent_new_session_confirmed(before_session_id, current) {
+        return agent_wait_success(request_id.to_owned(), current.clone());
+    }
     let status = format!("{:?}", current.agent_status).to_ascii_lowercase();
     agent_new_error(
         request_id,
@@ -305,6 +327,25 @@ fn agent_session_changed(before: Option<&str>, after: &crate::api::schema::Agent
     before
         .zip(after.session_id())
         .is_some_and(|(before, after)| before != after)
+}
+
+fn agent_new_session_confirmed(
+    before_session_id: Option<&str>,
+    current: &crate::api::schema::AgentInfo,
+) -> bool {
+    matches!(
+        current.agent_status,
+        crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done
+    ) && agent_session_changed(before_session_id, current)
+}
+
+fn agent_new_before_session_id(kind: &AgentWaitTimeoutKind) -> Option<&str> {
+    match kind {
+        AgentWaitTimeoutKind::AgentNew {
+            before_session_id, ..
+        } => before_session_id.as_deref(),
+        _ => None,
+    }
 }
 
 fn wait_for_agent_new(
@@ -720,7 +761,7 @@ fn wait_for_resolved_agent(
                     return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
                 }
             }
-            should_probe = false;
+            should_probe = is_agent_new;
         }
 
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
@@ -743,9 +784,15 @@ fn wait_for_resolved_agent(
                     .map(Some);
             }
             if is_agent_new {
-                return agent_new_timeout_response(&request_id, "timeout", &current)
-                    .map(AgentWaitOutcome::Response)
-                    .map(Some);
+                let before_session_id = agent_new_before_session_id(&wait.timeout_kind);
+                return agent_new_timeout_response(
+                    &request_id,
+                    "timeout",
+                    &current,
+                    before_session_id,
+                )
+                .map(AgentWaitOutcome::Response)
+                .map(Some);
             }
             if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
                 return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
@@ -782,9 +829,13 @@ fn wait_for_resolved_agent(
                     .map(AgentWaitOutcome::Response)
                     .map(Some);
             }
-            return agent_new_effect_deadline_response(&request_id, current)
-                .map(AgentWaitOutcome::Response)
-                .map(Some);
+            return agent_new_effect_deadline_response(
+                &request_id,
+                agent_new_before_session_id(&wait.timeout_kind),
+                current,
+            )
+            .map(AgentWaitOutcome::Response)
+            .map(Some);
         }
         std::thread::sleep(CONNECTION_POLL_INTERVAL);
     }
@@ -942,8 +993,15 @@ fn agent_wait_timeout(
                 ),
             )
         }
-        AgentWaitTimeoutKind::AgentNew { .. } => {
-            return agent_new_timeout_response(&request_id, "timeout", current);
+        AgentWaitTimeoutKind::AgentNew {
+            before_session_id, ..
+        } => {
+            return agent_new_timeout_response(
+                &request_id,
+                "timeout",
+                current,
+                before_session_id.as_deref(),
+            );
         }
     };
     serde_json::to_string(&ErrorResponse {
@@ -1145,14 +1203,38 @@ mod tests {
 
     #[test]
     fn agent_new_effect_deadline_requires_confirmation() {
-        fn agent(status: crate::api::schema::AgentStatus) -> crate::api::schema::AgentInfo {
-            serde_json::from_value(serde_json::json!({"terminal_id":"term","agent":"vibe","agent_status":status,"workspace_id":"workspace","tab_id":"tab","pane_id":"pane","focused":false,"revision":0})).unwrap()
+        fn agent(
+            status: crate::api::schema::AgentStatus,
+            session_id: Option<&str>,
+        ) -> crate::api::schema::AgentInfo {
+            let agent_session = session_id.map(|value| {
+                serde_json::json!({
+                    "source": "plugin",
+                    "agent": "vibe",
+                    "kind": "id",
+                    "value": value
+                })
+            });
+            serde_json::from_value(serde_json::json!({
+                "terminal_id": "term",
+                "agent": "vibe",
+                "agent_status": status,
+                "agent_session": agent_session,
+                "workspace_id": "workspace",
+                "tab_id": "tab",
+                "pane_id": "pane",
+                "focused": false,
+                "revision": 0
+            }))
+            .unwrap()
         }
         for status in [
             crate::api::schema::AgentStatus::Idle,
             crate::api::schema::AgentStatus::Done,
         ] {
-            let response = agent_new_effect_deadline_response("new", agent(status)).unwrap();
+            let response =
+                agent_new_effect_deadline_response("new", Some("old-session"), agent(status, None))
+                    .unwrap();
             let error: ErrorResponse = serde_json::from_str(&response)
                 .expect("unconfirmed settled state returns an error");
             assert_eq!(error.id, "new");
@@ -1162,13 +1244,163 @@ mod tests {
                 format!("{status:?}").to_ascii_lowercase()
             )));
         }
+        for status in [
+            crate::api::schema::AgentStatus::Idle,
+            crate::api::schema::AgentStatus::Done,
+        ] {
+            let response = agent_new_effect_deadline_response(
+                "new",
+                Some("old-session"),
+                agent(status, Some("new-session")),
+            )
+            .unwrap();
+            let success: SuccessResponse = serde_json::from_str(&response).expect(
+                "a changed session confirms the new conversation without a working transition",
+            );
+            assert_eq!(success.id, "new");
+            let ResponseResult::AgentInfo { agent } = success.result else {
+                panic!("expected settled agent info");
+            };
+            assert_eq!(agent.agent_status, status);
+            assert_eq!(agent.session_id(), Some("new-session"));
+        }
         for (status, expected_code) in [
             (crate::api::schema::AgentStatus::Blocked, "agent_blocked"),
             (crate::api::schema::AgentStatus::Unknown, "agent_not_ready"),
         ] {
-            let response = agent_new_effect_deadline_response("new", agent(status)).unwrap();
+            let response =
+                agent_new_effect_deadline_response("new", Some("old-session"), agent(status, None))
+                    .unwrap();
             let error: ErrorResponse = serde_json::from_str(&response).unwrap();
             assert_eq!(error.error.code, expected_code);
         }
+    }
+
+    #[test]
+    fn agent_new_overall_timeout_accepts_changed_session_without_working() {
+        for status in [
+            crate::api::schema::AgentStatus::Idle,
+            crate::api::schema::AgentStatus::Done,
+        ] {
+            let current: crate::api::schema::AgentInfo =
+                serde_json::from_value(serde_json::json!({
+                    "terminal_id": "term",
+                    "agent": "vibe",
+                    "agent_status": status,
+                    "agent_session": {
+                        "source": "plugin",
+                        "agent": "vibe",
+                        "kind": "id",
+                        "value": "new-session"
+                    },
+                    "workspace_id": "workspace",
+                    "tab_id": "tab",
+                    "pane_id": "pane",
+                    "focused": false,
+                    "revision": 0
+                }))
+                .unwrap();
+            let response =
+                agent_new_timeout_response("new", "timeout", &current, Some("old-session"))
+                    .unwrap();
+            let success: SuccessResponse = serde_json::from_str(&response).expect(
+                "a changed session confirms at overall timeout without a working transition",
+            );
+            let ResponseResult::AgentInfo { agent } = success.result else {
+                panic!("expected settled agent info");
+            };
+            assert_eq!(agent.agent_status, status);
+            assert_eq!(agent.session_id(), Some("new-session"));
+        }
+    }
+
+    #[test]
+    fn agent_new_polls_for_session_change_without_status_events() {
+        use interprocess::local_socket::traits::Listener as _;
+
+        fn agent(session_id: &str) -> crate::api::schema::AgentInfo {
+            serde_json::from_value(serde_json::json!({
+                "terminal_id": "term",
+                "agent": "vibe",
+                "agent_status": crate::api::schema::AgentStatus::Idle,
+                "agent_session": {
+                    "source": "plugin",
+                    "agent": "vibe",
+                    "kind": "id",
+                    "value": session_id
+                },
+                "workspace_id": "workspace",
+                "tab_id": "tab",
+                "pane_id": "pane",
+                "focused": false,
+                "revision": 0
+            }))
+            .unwrap()
+        }
+
+        static NEXT_SOCKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "herdr-agent-new-wait-{}-{}.sock",
+            std::process::id(),
+            NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let listener = crate::ipc::bind_local_listener(&path).unwrap();
+        let client = crate::ipc::connect_local_stream(&path).unwrap();
+        let mut server = listener.accept().unwrap();
+        let (api_tx, mut api_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::api::ApiRequestMessage>();
+        let responder = std::thread::spawn(move || {
+            for session_id in ["old-session", "new-session"] {
+                let message = api_rx.blocking_recv().expect("agent probe request");
+                let response = serde_json::to_string(&SuccessResponse {
+                    id: message.request.id,
+                    result: ResponseResult::AgentInfo {
+                        agent: agent(session_id),
+                    },
+                })
+                .unwrap();
+                message.respond_to.send(response).unwrap();
+            }
+        });
+        let event_hub = EventHub::default();
+        let running = Arc::new(AtomicBool::new(true));
+        let started = std::time::Instant::now();
+        let outcome = wait_for_resolved_agent(
+            "new".into(),
+            ResolvedAgentWait {
+                target: "pane".into(),
+                until: Vec::new(),
+                timeout_ms: Some(10_000),
+                initial: agent("old-session"),
+                last_event_sequence: 0,
+                after_state_change_seq: None,
+                accept_transient_status: false,
+                timeout_kind: AgentWaitTimeoutKind::AgentNew {
+                    before_session_id: Some("old-session".into()),
+                    effect_deadline: Some(
+                        std::time::Instant::now() + std::time::Duration::from_secs(5),
+                    ),
+                    initially_working: false,
+                },
+            },
+            &mut server,
+            &api_tx,
+            &event_hub,
+            &running,
+        )
+        .unwrap()
+        .expect("wait remains connected");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "session-only change should be observed by polling before effect deadline"
+        );
+        let AgentWaitOutcome::Matched(agent) = outcome else {
+            panic!("expected session change to complete agent.new");
+        };
+        assert_eq!(agent.agent_status, crate::api::schema::AgentStatus::Idle);
+        assert_eq!(agent.session_id(), Some("new-session"));
+        responder.join().unwrap();
+        drop(client);
+        std::fs::remove_file(path).unwrap();
     }
 }
