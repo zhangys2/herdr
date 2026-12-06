@@ -3,8 +3,8 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, PaneReadResult, ResponseResult,
+    AgentNewParams, AgentPromptParams, AgentPromptWaitOptions, AgentRenameParams,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, PaneReadResult, ResponseResult,
 };
 use crate::app::App;
 
@@ -92,11 +92,7 @@ impl App {
                     let _ = respond_to.send(response);
                     return true;
                 }
-                AgentPromptParams {
-                    target: new.target,
-                    text: "/clear".into(),
-                    wait: None,
-                }
+                agent_new_prompt_params(new)
             }
             _ => return false,
         };
@@ -509,6 +505,20 @@ impl App {
         }
 
         encode_success(id, ResponseResult::Ok {})
+    }
+}
+
+fn agent_new_prompt_params(new: AgentNewParams) -> AgentPromptParams {
+    let wait = new.timeout_ms.map(|timeout_ms| AgentPromptWaitOptions {
+        until: Vec::new(),
+        timeout_ms: Some(timeout_ms),
+        submission_deadline: std::time::Instant::now()
+            .checked_add(Duration::from_millis(timeout_ms)),
+    });
+    AgentPromptParams {
+        target: new.target,
+        text: "/clear".into(),
+        wait,
     }
 }
 
@@ -1162,6 +1172,28 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"/clear"));
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
         assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn agent_new_prompt_params_propagate_submission_timeout() {
+        let before = std::time::Instant::now();
+        let params = agent_new_prompt_params(crate::api::schema::AgentNewParams {
+            target: "reviewer".into(),
+            timeout_ms: Some(30_000),
+        });
+        assert_eq!(params.target, "reviewer");
+        assert_eq!(params.text, "/clear");
+        let wait = params
+            .wait
+            .expect("timeout config reaches prompt submission");
+        assert_eq!(wait.timeout_ms, Some(30_000));
+        assert!(wait
+            .submission_deadline
+            .is_some_and(|deadline| deadline >= before));
+        let no_timeout = agent_new_prompt_params(crate::api::schema::AgentNewParams {
+            target: "reviewer".into(),
+            timeout_ms: None,
+        });
+        assert!(no_timeout.wait.is_none());
     }
     #[tokio::test]
     async fn agent_new_refuses_invalid_targets_before_writing() {
