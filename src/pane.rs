@@ -591,12 +591,39 @@ fn apply_foreground_shell_agent_action(
 }
 
 /// Process facts used to tell a backgrounded agent from an exited one.
-trait AgentProcessLiveness {
+pub(crate) trait AgentProcessLiveness {
     fn start_token(&self, pid: u32) -> Option<u64>;
     fn live_process_group(&self, shell_pid: u32, pid: u32, start_token: u64) -> Option<u32>;
+    fn process_is_active(&self, pid: u32) -> bool {
+        self.start_token(pid).is_some()
+    }
+    fn active_descendant_count(
+        &self,
+        shell_pid: u32,
+        agent_pid: u32,
+        process_ids: &[u32],
+    ) -> Option<u32>
+    where
+        Self: Sized,
+    {
+        if !process_ids.contains(&shell_pid)
+            || !process_ids.contains(&agent_pid)
+            || !self.process_is_active(shell_pid)
+            || !self.process_is_active(agent_pid)
+        {
+            return None;
+        }
+        let count = process_ids
+            .iter()
+            .copied()
+            .filter(|pid| *pid != shell_pid && *pid != agent_pid)
+            .filter(|pid| self.process_is_active(*pid))
+            .count();
+        u32::try_from(count).ok()
+    }
 }
 
-struct PlatformAgentProcesses;
+pub(crate) struct PlatformAgentProcesses;
 
 impl AgentProcessLiveness for PlatformAgentProcesses {
     fn start_token(&self, pid: u32) -> Option<u64> {
@@ -605,6 +632,9 @@ impl AgentProcessLiveness for PlatformAgentProcesses {
 
     fn live_process_group(&self, shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
         crate::platform::live_pane_process_group(shell_pid, pid, start_token)
+    }
+    fn process_is_active(&self, pid: u32) -> bool {
+        crate::platform::process_exists(pid)
     }
 }
 
@@ -5789,6 +5819,27 @@ mod tests {
                 assert_eq!(self.presence.current_agent(), None);
                 assert!(!self.job.in_background());
             }
+        }
+        #[test]
+        fn active_descendant_count_excludes_shell_agent_and_inactive_processes() {
+            let processes = FakeProcesses::default();
+            processes.spawn(SHELL, 1, SHELL);
+            processes.spawn(AGENT_PID, 2, WRAPPER_JOB);
+            processes.spawn(30, 3, 30);
+            let ids = [SHELL, AGENT_PID, 30, 31];
+            assert_eq!(
+                AgentProcessLiveness::active_descendant_count(&processes, SHELL, AGENT_PID, &ids),
+                Some(1)
+            );
+            assert_eq!(
+                AgentProcessLiveness::active_descendant_count(
+                    &processes,
+                    SHELL,
+                    AGENT_PID,
+                    &[SHELL, 30]
+                ),
+                None
+            );
         }
     }
 

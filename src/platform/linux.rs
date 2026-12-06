@@ -844,6 +844,10 @@ pub fn process_exists(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    if process_job_stat(pid).is_some_and(|stat| matches!(stat.state, 'Z' | 'X' | 'x')) {
+        // Zombie and dead entries cannot run descendant work, even if kill(pid, 0) succeeds.
+        return false;
+    }
     let result = unsafe { libc::kill(pid as i32, 0) };
     if result == 0 {
         true

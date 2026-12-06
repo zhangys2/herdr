@@ -1198,6 +1198,10 @@ pub fn process_exists(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
+    if process_bsdinfo(pid).is_some_and(|info| info.pbi_status == libc::SZOMB) {
+        // Zombie entries cannot run descendant work, even if kill(pid, 0) succeeds.
+        return false;
+    }
     let result = unsafe { libc::kill(pid as libc::c_int, 0) };
     if result == 0 {
         true

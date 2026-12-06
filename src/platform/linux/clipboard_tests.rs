@@ -243,7 +243,10 @@ fn clipboard_zombie_helper_is_not_running() {
     let running = helper_is_running(pid);
     let _ = child.kill();
     let _ = child.wait();
-    assert!(zombie && exists, "test must observe an unreaped zombie");
+    assert!(
+        zombie && !exists,
+        "test must observe an unreaped zombie as inactive"
+    );
     assert!(
         !running,
         "a zombie cannot keep a clipboard pipe or selection alive"

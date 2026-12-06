@@ -196,6 +196,12 @@ fn bundled_protocol_schema_refs_resolve_inside_bundle() {
 
 #[test]
 fn generated_protocol_schema_artifact_is_current() {
+    let agent: AgentInfo = serde_json::from_value(serde_json::json!({"terminal_id":"term","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":false,"revision":0,"busy_children":2})).unwrap();
+    assert_eq!(
+        serde_json::to_value(agent).unwrap()["busy_children"],
+        2,
+        "known busy-child count is serialized"
+    );
     let actual = format!(
         "{}\n",
         serde_json::to_string_pretty(&protocol_schema_document()).unwrap()
@@ -210,14 +216,22 @@ fn generated_protocol_schema_artifact_is_current() {
     }
 
     let expected = std::fs::read_to_string(&path).unwrap_or_else(|err| {
-        panic!(
-            "failed to read {}; run `HERDR_UPDATE_API_SCHEMA=1 just test-one generated_protocol_schema_artifact_is_current`: {err}",
-            path.display()
-        )
-    });
+    panic!(
+        "failed to read {}; run `HERDR_UPDATE_API_SCHEMA=1 just test-one generated_protocol_schema_artifact_is_current`: {err}",
+        path.display()
+    )
+});
     assert_eq!(
-        expected, actual,
-        "generated API schema artifact is stale; run `HERDR_UPDATE_API_SCHEMA=1 just test-one generated_protocol_schema_artifact_is_current`"
+    expected, actual,
+    "generated API schema artifact is stale; run `HERDR_UPDATE_API_SCHEMA=1 just test-one generated_protocol_schema_artifact_is_current`"
+);
+    let legacy_agent: AgentInfo = serde_json::from_value(serde_json::json!({"terminal_id":"term","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":false,"revision":0})).unwrap();
+    assert!(
+        serde_json::to_value(legacy_agent)
+            .unwrap()
+            .get("busy_children")
+            .is_none(),
+        "missing counts remain omitted for legacy clients"
     );
 }
 

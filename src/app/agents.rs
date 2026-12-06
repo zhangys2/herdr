@@ -403,6 +403,25 @@ impl App {
             cwd: pane.cwd,
             foreground_cwd: pane.foreground_cwd,
             revision: pane.revision,
+            busy_children: terminal
+                .effective_agent_label()
+                .and_then(crate::detect::parse_agent_label)
+                .and_then(|expected_agent| {
+                    let runtime = self.lookup_runtime_sender(ws_idx, pane_id)?;
+                    let shell_pid = runtime.child_pid()?;
+                    let job = crate::detect::foreground_job(shell_pid)?;
+                    let (agent, _, agent_pid) = crate::detect::identify_agent_process_in_job(&job)?;
+                    if agent != expected_agent {
+                        return None;
+                    }
+                    let process_ids = crate::platform::session_processes(shell_pid);
+                    crate::pane::AgentProcessLiveness::active_descendant_count(
+                        &crate::pane::PlatformAgentProcesses,
+                        shell_pid,
+                        agent_pid,
+                        &process_ids,
+                    )
+                }),
         })
     }
 
