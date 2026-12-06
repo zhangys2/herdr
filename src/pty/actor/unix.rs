@@ -903,32 +903,38 @@ impl PtyIoActorRunner {
     }
 
     fn schedule_submission_enter(&mut self) {
-        let Some((delay_deadline, submission_deadline, started)) = self
-            .active_submission
-            .as_ref()
-            .and_then(|submission| match &submission.phase {
-                SubmissionPhase::WaitingUntil(delay_deadline) => {
-                    Some((*delay_deadline, submission.deadline, submission.started))
-                }
-                SubmissionPhase::WritingText | SubmissionPhase::WritingEnter => None,
-            })
+        let Some(ActiveSubmission {
+            enter,
+            phase: SubmissionPhase::WaitingUntil(delay_deadline),
+            deadline: submission_deadline,
+            started,
+            ..
+        }) = self.active_submission.as_ref()
         else {
             return;
         };
+        let enter = enter.clone();
+        let delay_deadline = *delay_deadline;
+        let submission_deadline = *submission_deadline;
+        let started = *started;
         let now = Instant::now();
         if !started && submission_deadline.is_some_and(|deadline| now >= deadline) {
             self.fail_active_submission(input_submission_deadline_elapsed_error());
             return;
         }
-        if now >= delay_deadline {
-            let enter = self.active_submission.as_ref().unwrap().enter.clone();
-            if enter.is_empty() {
-                let submission = self.active_submission.take().unwrap();
+        if now < delay_deadline {
+            return;
+        }
+        if enter.is_empty() {
+            if let Some(submission) = self.active_submission.take() {
                 let _ = submission.reply.send(Ok(()));
-            } else {
-                self.active_submission.as_mut().unwrap().phase = SubmissionPhase::WritingEnter;
-                self.enqueue_submission_write(enter, SubmissionBoundary::Enter);
             }
+        } else {
+            let Some(submission) = self.active_submission.as_mut() else {
+                return;
+            };
+            submission.phase = SubmissionPhase::WritingEnter;
+            self.enqueue_submission_write(enter, SubmissionBoundary::Enter);
         }
     }
 
@@ -1986,9 +1992,13 @@ mod tests {
             text: Bytes::new(),
             enter: Bytes::from_static(b"\r"),
             delay: Duration::from_millis(300),
-            deadline: Some(Instant::now() - Duration::from_millis(1)),
+            deadline: Some(Instant::now() + Duration::from_secs(1)),
             reply,
         });
+        runner.active_submission.as_mut().unwrap().deadline =
+            Some(Instant::now() - Duration::from_millis(1));
+        runner.active_submission.as_mut().unwrap().phase =
+            SubmissionPhase::WaitingUntil(Instant::now() + Duration::from_millis(300));
         runner.schedule_submission_enter();
         assert_eq!(
             completion.try_recv().unwrap().unwrap_err().kind(),
@@ -2018,7 +2028,8 @@ mod tests {
             Some(SubmissionBoundary::Text)
         );
         runner.complete_submission_boundary(SubmissionBoundary::Text);
-
+        runner.active_submission.as_mut().unwrap().deadline =
+            Some(Instant::now() - Duration::from_millis(1));
         runner.active_submission.as_mut().unwrap().phase =
             SubmissionPhase::WaitingUntil(Instant::now());
         runner.schedule_submission_enter();
@@ -2133,5 +2144,116 @@ mod tests {
         peer.read_exact(&mut submitted).unwrap();
         assert_eq!(&submitted, b"first\r");
         assert!(runner.pending_writes.is_empty());
+    }
+    #[test]
+    fn actor_rejects_unstarted_submission_after_backpressure_expires() {
+        let (mut runner, mut peer, _data_tx) = actor_runner_for_unit_test();
+        peer.set_nonblocking(true).unwrap();
+        let filler = [0xA5; 8192];
+        let mut filler_len = 0;
+        loop {
+            match runner.file.as_ref().write(&filler) {
+                Ok(written) => filler_len += written,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("failed to fill PTY socket: {error}"),
+            }
+        }
+        assert!(filler_len > 0);
+        let (reply, completion) = std_mpsc::channel();
+        runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
+            text: Bytes::from_static(b"expired"),
+            enter: Bytes::from_static(b"\r"),
+            delay: Duration::ZERO,
+            deadline: Some(Instant::now() + Duration::from_secs(1)),
+            reply,
+        });
+        assert_eq!(runner.flush_pending_writes_once().unwrap(), None);
+        assert_eq!(runner.current_write_offset, 0);
+        runner.active_submission.as_mut().unwrap().deadline =
+            Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(runner.flush_pending_writes_once().unwrap(), None);
+        assert_eq!(
+            completion.try_recv().unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!(runner.pending_writes.is_empty());
+
+        peer.set_nonblocking(false).unwrap();
+        let mut drained = vec![0; filler_len];
+        peer.read_exact(&mut drained).unwrap();
+        assert!(drained.iter().all(|byte| *byte == 0xA5));
+        peer.set_nonblocking(true).unwrap();
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn actor_finishes_partial_text_and_enter_after_deadline() {
+        let (mut runner, mut peer, _data_tx) = actor_runner_for_unit_test();
+        peer.set_nonblocking(true).unwrap();
+        let filler = [0xA5; 8192];
+        let mut filler_len = 0;
+        loop {
+            match runner.file.as_ref().write(&filler) {
+                Ok(written) => filler_len += written,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("failed to fill PTY socket: {error}"),
+            }
+        }
+        let mut received = Vec::with_capacity(filler_len + 8 * 1024 * 1024 + 1);
+        let mut buffer = [0; 8192];
+        let mut drain_available = |peer: &mut UnixStream, received: &mut Vec<u8>| loop {
+            match peer.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(read) => received.extend_from_slice(&buffer[..read]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+                Err(error) => panic!("failed to drain PTY socket: {error}"),
+            }
+        };
+        drain_available(&mut peer, &mut received);
+        assert_eq!(received.len(), filler_len);
+        assert!(received.iter().all(|byte| *byte == 0xA5));
+
+        let text = vec![b'x'; 8 * 1024 * 1024];
+        let (reply, completion) = std_mpsc::channel();
+        runner.handle_data_command(PtyIoDataCommand::SubmitUserInput {
+            text: Bytes::from(text.clone()),
+            enter: Bytes::from_static(b"\r"),
+            delay: Duration::ZERO,
+            deadline: Some(Instant::now() + Duration::from_secs(1)),
+            reply,
+        });
+        assert_eq!(runner.flush_pending_writes_once().unwrap(), None);
+        assert!(runner.current_write_offset > 0);
+        assert!(runner.current_write_offset < text.len());
+        runner.active_submission.as_mut().unwrap().deadline =
+            Some(Instant::now() - Duration::from_millis(1));
+        assert_eq!(runner.flush_pending_writes_once().unwrap(), None);
+        assert!(completion.try_recv().is_err());
+
+        for _ in 0..10_000 {
+            runner.schedule_submission_enter();
+            if let Some(boundary) = runner.flush_pending_writes_once().unwrap() {
+                runner.complete_submission_boundary(boundary);
+            }
+            drain_available(&mut peer, &mut received);
+            if runner.active_submission.is_none() {
+                break;
+            }
+        }
+        assert!(
+            runner.active_submission.is_none(),
+            "started submission must finish"
+        );
+        completion.try_recv().unwrap().unwrap();
+        assert_eq!(received.len(), filler_len + text.len() + 1);
+        assert!(received[..filler_len].iter().all(|byte| *byte == 0xA5));
+        assert!(received[filler_len..filler_len + text.len()]
+            .iter()
+            .all(|byte| *byte == b'x'));
+        assert_eq!(received.last(), Some(&b'\r'));
     }
 }
