@@ -582,7 +582,7 @@ fn agent_get_request(target: &str, request_id: &str) -> Request {
         id: request_id.into(),
         method: Method::AgentGet(AgentTarget {
             target: target.to_owned(),
-            metadata_only: false,
+            metadata_only: true,
         }),
     }
 }

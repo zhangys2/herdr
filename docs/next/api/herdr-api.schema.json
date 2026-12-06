@@ -1384,6 +1384,10 @@
         },
         "AgentTarget": {
           "properties": {
+            "metadata_only": {
+              "description": "Internal target-resolution probe flag; only `agent.get` uses it to\nskip process-count enrichment.",
+              "type": "boolean"
+            },
             "target": {
               "type": "string"
             }

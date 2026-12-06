@@ -54,8 +54,9 @@ pub struct TabTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentTarget {
     pub target: String,
-    #[serde(skip)]
-    #[schemars(skip)]
+    /// Internal target-resolution probe flag; only `agent.get` uses it to
+    /// skip process-count enrichment.
+    #[serde(default, skip_serializing_if = "super::is_false")]
     pub(crate) metadata_only: bool,
 }
 

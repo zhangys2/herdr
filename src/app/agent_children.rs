@@ -15,7 +15,7 @@ impl App {
         let terminal = self.state.terminals.get(&pane_state.attached_terminal_id)?;
         let expected = crate::detect::parse_agent_label(terminal.effective_agent_label()?)?;
         let shell_pid = self.lookup_runtime_sender(ws_idx, pane_id)?.child_pid()?;
-        let job = crate::detect::foreground_job(shell_pid)?;
+        let job = crate::detect::foreground_job_for_busy_children(shell_pid)?;
         let (agent, _, agent_pid) = crate::detect::identify_agent_process_in_job(&job)?;
         if agent != expected {
             return None;
