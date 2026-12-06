@@ -142,6 +142,29 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
     }
 }
 
+#[test]
+fn agent_new_dispatches_to_deferred_app_handler() {
+    let mut server = test_headless_server();
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    server.handle_api_request_with_shutdown_check(api::ApiRequestMessage {
+        request: api::schema::Request {
+            id: "agent-new-dispatch".into(),
+            method: api::schema::Method::AgentNew(api::schema::AgentNewParams {
+                target: "missing-agent".into(),
+                timeout_ms: None,
+            }),
+        },
+        respond_to,
+        response_write_complete: None,
+    });
+    let response = response_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("agent.new dispatch response");
+    let response: api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+    assert_eq!(response.error.code, "agent_not_found");
+    shutdown_test_runtimes(&mut server);
+}
+
 fn shutdown_test_runtimes(server: &mut HeadlessServer) {
     for (_, runtime) in server.app.terminal_runtimes.drain() {
         runtime.shutdown();

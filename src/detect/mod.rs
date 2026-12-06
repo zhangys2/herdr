@@ -161,6 +161,15 @@ pub fn agent_label(agent: Agent) -> &'static str {
     }
 }
 
+/// Prompt that starts a fresh conversation in a running agent, for agents that
+/// accept it as ordinary input. `None` means `agent.new` is unsupported.
+pub fn new_conversation_command(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Vibe => Some("/clear"),
+        _ => None,
+    }
+}
+
 pub fn interactive_agent_executable(agent: Agent) -> &'static str {
     match agent {
         Agent::Vibe => "vibe",
@@ -1186,6 +1195,14 @@ mod tests {
         assert_eq!(expected.len(), Agent::ALL.len());
         for (agent, executable) in expected {
             assert_eq!(interactive_agent_executable(agent), executable);
+        }
+    }
+
+    #[test]
+    fn only_agents_with_a_prompt_command_can_start_a_new_conversation() {
+        assert_eq!(new_conversation_command(Agent::Vibe), Some("/clear"));
+        for agent in Agent::ALL.into_iter().filter(|agent| *agent != Agent::Vibe) {
+            assert_eq!(new_conversation_command(agent), None, "{agent:?}");
         }
     }
 

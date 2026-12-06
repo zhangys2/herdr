@@ -206,6 +206,31 @@ cli_params! {
     }
 }
 
+cli_params! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct AgentNewParams => AgentNewProjection {
+        pub target: String => Field::new(String::new()).input(bindings::target()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
+            .help("Wait this many milliseconds for the new conversation to settle (default: no overall timeout)")),
+    }
+}
+
+impl AgentNewParams {
+    pub const INVALID_TIMEOUT_MESSAGE: &'static str =
+        "agent.new timeout must be positive and representable";
+
+    /// A timeout of zero, or one too large to form a deadline, is rejected.
+    pub fn timeout_is_valid(&self) -> bool {
+        self.timeout_ms.is_none_or(|timeout_ms| {
+            timeout_ms > 0
+                && std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_millis(timeout_ms))
+                    .is_some()
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentInfo {
     pub terminal_id: String,
@@ -249,6 +274,14 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_cwd: Option<String>,
     pub revision: u64,
+}
+
+impl AgentInfo {
+    /// The agent's structured session id, when it reported one.
+    pub fn session_id(&self) -> Option<&str> {
+        let session = self.agent_session.as_ref()?;
+        (session.kind == crate::agent_resume::AgentSessionRefKind::Id).then_some(&*session.value)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

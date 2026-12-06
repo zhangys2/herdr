@@ -942,6 +942,13 @@ impl App {
         };
 
         let response = match request.method {
+            Method::AgentNew(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "agent.prompt and agent.new are handled asynchronously by the app runtime",
+                );
+            }
             Method::ServerStop(_) => {
                 self.state.should_quit = true;
                 SuccessResponse {
@@ -1128,7 +1135,7 @@ impl App {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",
-                    "agent.prompt is handled asynchronously by the app runtime",
+                    "agent.prompt and agent.new are handled asynchronously by the app runtime",
                 );
             }
             Method::AgentWait(_) => {

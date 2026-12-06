@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentInfo, AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody,
+    ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -50,6 +50,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
+        Operation::New(params) => agent_new(params),
         Operation::List => agent_list(),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
@@ -599,6 +600,67 @@ fn agent_prompt(params: AgentPromptParams) -> std::io::Result<i32> {
     })?;
     super::print_response(&response)
 }
+fn agent_new(params: AgentNewParams) -> std::io::Result<i32> {
+    // Only used to report whether the session changed; the server validates the target.
+    let before = resolve_agent_target(&params.target, "cli:agent:new:before")
+        .ok()
+        .and_then(|response| agent_info_from_response(&response));
+    let response = match super::send_request(&Request {
+        id: "cli:agent:new".into(),
+        method: Method::AgentNew(params.clone()),
+    }) {
+        Ok(response) => response,
+        Err(err) => {
+            eprintln!("agent.new outcome is unknown; not resubmitting");
+            print_agent_new_final_state(&params.target);
+            return Err(err);
+        }
+    };
+    let Some(after) = agent_info_from_response(&response) else {
+        let code = response["error"]["code"].as_str().unwrap_or_default();
+        let result = super::print_response(&response)?;
+        if matches!(code, "timeout" | "agent_new_unconfirmed") {
+            print_agent_new_final_state(&params.target);
+        }
+        return Ok(result);
+    };
+    let result = super::print_response(&response)?;
+    if result == 0 {
+        eprintln!(
+            "New conversation settled; {}",
+            new_conversation_note(before.as_ref(), &after)
+        );
+    }
+    Ok(result)
+}
+
+fn new_conversation_note(before: Option<&AgentInfo>, after: &AgentInfo) -> &'static str {
+    match (before.and_then(AgentInfo::session_id), after.session_id()) {
+        (Some(before), Some(after)) if before != after => "session ID changed.",
+        (Some(_), Some(_)) => "session ID unchanged; new conversation unconfirmed.",
+        _ => "structured session ID unavailable; new conversation unconfirmed.",
+    }
+}
+
+fn agent_info_from_response(response: &serde_json::Value) -> Option<AgentInfo> {
+    if response.get("error").is_some() {
+        return None;
+    }
+    serde_json::from_value(response["result"]["agent"].clone()).ok()
+}
+
+fn print_agent_new_final_state(target: &str) {
+    match resolve_agent_target(target, "cli:agent:new:final") {
+        Ok(response) => match agent_info_from_response(&response) {
+            Some(agent) => eprintln!(
+                "final pane state: {}",
+                serde_json::to_string(&agent).unwrap_or_else(|_| "unavailable".into())
+            ),
+            None => eprintln!("final pane state unavailable: {response}"),
+        },
+        Err(err) => eprintln!("final pane state unavailable: {err}"),
+    }
+}
 
 fn agent_send_keys(params: AgentSendKeysParams) -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
@@ -613,4 +675,30 @@ fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
         method: Method::AgentRead(params),
     })?;
     super::print_read_response(&response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(session: Option<&str>) -> AgentInfo {
+        let mut value = serde_json::json!({"terminal_id":"term_1","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":true,"revision":0});
+        if let Some(id) = session {
+            value["agent_session"] =
+                serde_json::json!({"source":"any","agent":"any","kind":"id","value":id});
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn new_conversation_note_uses_only_structured_session_ids() {
+        let note = |before: Option<&str>, after: Option<&str>| {
+            new_conversation_note(Some(&agent(before)), &agent(after))
+        };
+        assert_eq!(note(Some("old"), Some("new")), "session ID changed.");
+        assert!(note(Some("same"), Some("same")).contains("unchanged"));
+        assert!(note(None, Some("new")).contains("unavailable"));
+        assert!(note(Some("old"), None).contains("unavailable"));
+        assert!(new_conversation_note(None, &agent(Some("new"))).contains("unavailable"));
+    }
 }
