@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentInfo, AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams,
-    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody,
-    ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
+    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams,
+    AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
+    PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -601,44 +601,17 @@ fn agent_prompt(params: AgentPromptParams) -> std::io::Result<i32> {
     super::print_response(&response)
 }
 fn agent_new(params: AgentNewParams) -> std::io::Result<i32> {
-    let target = params.target.clone();
     let response = match super::send_request(&Request {
         id: "cli:agent:new".into(),
         method: Method::AgentNew(params),
     }) {
         Ok(response) => response,
-        Err(err) => {
-            eprintln!("agent.new outcome is unknown; not resubmitting");
-            print_agent_new_final_state(&target);
-            return Err(err);
+        Err(error) => {
+            eprintln!("agent.new outcome is unknown; no resubmission or selector-based diagnostic read was attempted");
+            return Err(error);
         }
     };
-    let code = response["error"]["code"].as_str().unwrap_or_default();
-    let result = super::print_response(&response)?;
-    if matches!(code, "timeout" | "agent_new_unconfirmed") {
-        print_agent_new_final_state(&target);
-    }
-    Ok(result)
-}
-
-fn agent_info_from_response(response: &serde_json::Value) -> Option<AgentInfo> {
-    if response.get("error").is_some() {
-        return None;
-    }
-    serde_json::from_value(response["result"]["agent"].clone()).ok()
-}
-
-fn print_agent_new_final_state(target: &str) {
-    match resolve_agent_target(target, "cli:agent:new:final") {
-        Ok(response) => match agent_info_from_response(&response) {
-            Some(agent) => eprintln!(
-                "final pane state: {}",
-                serde_json::to_string(&agent).unwrap_or_else(|_| "unavailable".into())
-            ),
-            None => eprintln!("final pane state unavailable: {response}"),
-        },
-        Err(err) => eprintln!("final pane state unavailable: {err}"),
-    }
+    super::print_response(&response)
 }
 
 fn agent_send_keys(params: AgentSendKeysParams) -> std::io::Result<i32> {

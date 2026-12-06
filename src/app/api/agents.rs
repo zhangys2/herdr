@@ -1203,7 +1203,7 @@ mod tests {
         let report = app.handle_pane_report_agent_session(
             "report".into(),
             crate::api::schema::PaneReportAgentSessionParams {
-                pane_id,
+                pane_id: pane_id.clone(),
                 source: "mistral-vibe".into(),
                 agent: "vibe".into(),
                 seq: Some(1),
@@ -1225,7 +1225,20 @@ mod tests {
             panic!("expected agent info after session report");
         };
         assert_eq!(agent.agent_status, AgentStatus::Idle);
-        assert_eq!(agent.session_id(), Some("session-after-clear"));
+        assert_eq!(
+            (
+                agent.terminal_id.as_str(),
+                agent.pane_id.as_str(),
+                agent.name.as_deref(),
+                agent.session_id()
+            ),
+            (
+                terminal_id.as_str(),
+                pane_id.as_str(),
+                Some("reviewer"),
+                Some("session-after-clear")
+            ),
+        );
     }
 
     #[test]

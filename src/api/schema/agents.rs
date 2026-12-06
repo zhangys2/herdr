@@ -219,7 +219,7 @@ cli_params! {
         pub target: String => Field::new(String::new()).input(bindings::target()),
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
-            .help("Wait this many milliseconds for the new conversation to settle (default: no overall timeout)")),
+            .help("Overall caller timeout in milliseconds (default: none; delayed session reports are awaited until it expires)")),
         #[serde(skip)]
         #[schemars(skip)]
         pub(crate) dispatch_context: Option<AgentNewDispatchContext> => Field::new(None::<AgentNewDispatchContext>),
