@@ -152,6 +152,7 @@ fn agent_new_dispatches_to_deferred_app_handler() {
             method: api::schema::Method::AgentNew(api::schema::AgentNewParams {
                 target: "missing-agent".into(),
                 timeout_ms: None,
+                dispatch_context: None,
             }),
         },
         respond_to,

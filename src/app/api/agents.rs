@@ -3,8 +3,8 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentPromptWaitOptions, AgentRenameParams,
-    AgentSendKeysParams, AgentStartParams, AgentTarget, PaneReadResult, ResponseResult,
+    AgentNewParams, AgentPromptParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
+    AgentTarget, PaneReadResult, ResponseResult,
 };
 use crate::app::App;
 
@@ -85,9 +85,9 @@ impl App {
         respond_to: std::sync::mpsc::Sender<String>,
     ) -> bool {
         let id = request.id;
-        let (mut params, agent_new) = match request.method {
-            crate::api::schema::Method::AgentPrompt(params) => (params, false),
-            crate::api::schema::Method::AgentNew(new) => {
+        let (params, agent_new, dispatch_context) = match request.method {
+            crate::api::schema::Method::AgentPrompt(params) => (params, false, None),
+            crate::api::schema::Method::AgentNew(mut new) => {
                 if !new.timeout_is_valid() {
                     let response = encode_error(
                         id.clone(),
@@ -97,22 +97,35 @@ impl App {
                     let _ = respond_to.send(response);
                     return true;
                 }
-                (agent_new_prompt_params(new, ""), true)
+                let context = new.dispatch_context.take();
+                (agent_new_prompt_params(new), true, context)
             }
             _ => return false,
         };
-        let validated = match self.validate_agent_prompt(id, &params, agent_new) {
-            Ok(validated) => validated,
-            Err(response) => {
-                let _ = respond_to.send(response);
-                return true;
-            }
-        };
-        if let Some(command) = validated.new_command {
-            params.text = command.into();
+        if dispatch_context.as_ref().is_some_and(|context| {
+            context
+                .deadline
+                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        }) {
+            let _ = respond_to.send(agent_new_submission_expired(id));
+            return true;
         }
-        // Start the completion waiter before submitting, so a refused thread
-        // fails the request while nothing has been sent yet.
+        let validated =
+            match self.validate_agent_prompt(id, &params, agent_new, dispatch_context.as_ref()) {
+                Ok(validated) => validated,
+                Err(response) => {
+                    let _ = respond_to.send(response);
+                    return true;
+                }
+            };
+        if agent_new && dispatch_context.is_none() {
+            let _ = respond_to.send(encode_error(
+                validated.id,
+                "agent_identity_unknown",
+                "agent.new requires a preflight terminal and pane identity",
+            ));
+            return true;
+        }
         let (handoff_tx, handoff_rx) = std::sync::mpsc::channel::<(
             String,
             crate::api::schema::AgentInfo,
@@ -142,7 +155,7 @@ impl App {
             ));
             return true;
         }
-        match self.submit_agent_prompt(validated, &params) {
+        match self.submit_agent_prompt(validated) {
             Ok(submission) => {
                 let _ = handoff_tx.send(submission);
             }
@@ -159,6 +172,7 @@ impl App {
         id: String,
         params: &AgentPromptParams,
         agent_new: bool,
+        dispatch_context: Option<&crate::api::schema::AgentNewDispatchContext>,
     ) -> Result<ValidatedAgentPrompt, String> {
         if !agent_new && params.text.is_empty() {
             return Err(encode_error(
@@ -183,7 +197,7 @@ impl App {
         let Some(terminal) = self.state.terminals.get(&terminal_id) else {
             return Err(agent_not_found(id, &params.target));
         };
-        let (expected_agent, new_command) = if agent_new {
+        let (expected_agent, command) = if agent_new {
             let Some((agent, command)) = terminal
                 .effective_known_agent()
                 .and_then(|agent| Some((agent, crate::detect::new_conversation_command(agent)?)))
@@ -253,20 +267,40 @@ impl App {
         let Some(agent) = self.agent_info(resolved.ws_idx, resolved.pane_id) else {
             return Err(agent_not_found(id, &params.target));
         };
+        if dispatch_context.is_some_and(|context| {
+            agent.terminal_id != context.expected_terminal_id
+                || agent.pane_id != context.expected_pane_id
+        }) {
+            return Err(encode_error(
+                id,
+                "agent_not_running",
+                "agent.new target no longer resolves to the preflight pane",
+            ));
+        }
+        let submission_deadline = if agent_new {
+            dispatch_context.and_then(|context| context.deadline)
+        } else {
+            params
+                .wait
+                .as_ref()
+                .and_then(|wait| wait.submission_deadline)
+        };
         Ok(ValidatedAgentPrompt {
             id,
+            target: params.target.clone(),
             ws_idx: resolved.ws_idx,
             pane_id: resolved.pane_id,
             expected_agent,
             agent,
-            new_command,
+            text: command.unwrap_or(&params.text).to_owned(),
+            submission_deadline,
+            agent_new,
         })
     }
 
     fn submit_agent_prompt(
         &mut self,
         validated: ValidatedAgentPrompt,
-        params: &AgentPromptParams,
     ) -> Result<
         (
             String,
@@ -277,24 +311,30 @@ impl App {
     > {
         let ValidatedAgentPrompt {
             id,
+            target,
             ws_idx,
             pane_id,
             expected_agent,
             agent,
-            new_command: _,
+            text,
+            submission_deadline,
+            agent_new,
         } = validated;
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
-            return Err(agent_not_found(id, &params.target));
+            return Err(agent_not_found(id, &target));
         };
-        #[cfg(windows)]
-        let submit_deadline = params
-            .wait
-            .as_ref()
-            .and_then(|wait| wait.submission_deadline);
-        #[cfg(not(windows))]
-        let submit_deadline = None;
+        if submission_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            return Err(if agent_new {
+                agent_new_submission_expired(id)
+            } else {
+                encode_error(
+                    id,
+                    "timeout",
+                    "agent prompt expired before input submission; input was not sent",
+                )
+            });
+        }
         if expected_agent == crate::detect::Agent::GithubCopilot {
-            // Copilot ignores synthetic Enter after focus loss until it receives focus gained.
             let focus = match crate::ghostty::encode_focus(crate::ghostty::FocusEvent::Gained) {
                 Ok(focus) => focus,
                 Err(err) => {
@@ -305,8 +345,7 @@ impl App {
                 return Err(encode_error(id, "agent_prompt_failed", err.to_string()));
             }
         }
-        let (text, enter) =
-            crate::app::api_helpers::encode_api_submission_parts(runtime, &params.text);
+        let (text, enter) = crate::app::api_helpers::encode_api_submission_parts(runtime, &text);
         #[cfg(windows)]
         let text = if expected_agent == crate::detect::Agent::Codex {
             let mut text = text;
@@ -320,7 +359,7 @@ impl App {
                 Bytes::from(text),
                 Bytes::from(enter),
                 AGENT_PROMPT_SUBMIT_DELAY,
-                submit_deadline,
+                submission_deadline,
             )
             .map_err(|err| encode_error(id.clone(), "agent_prompt_failed", err.to_string()))?;
         Ok((id, agent, completion))
@@ -484,27 +523,32 @@ impl App {
     }
 }
 
-fn agent_new_prompt_params(new: AgentNewParams, command: &str) -> AgentPromptParams {
-    let wait = new.timeout_ms.map(|timeout_ms| AgentPromptWaitOptions {
-        until: Vec::new(),
-        timeout_ms: Some(timeout_ms),
-        submission_deadline: std::time::Instant::now()
-            .checked_add(Duration::from_millis(timeout_ms)),
-    });
+fn agent_new_prompt_params(new: AgentNewParams) -> AgentPromptParams {
     AgentPromptParams {
         target: new.target,
-        text: command.into(),
-        wait,
+        text: String::new(),
+        wait: None,
     }
+}
+
+fn agent_new_submission_expired(id: String) -> String {
+    encode_error(
+        id,
+        "agent_new_not_submitted",
+        "agent.new expired before input submission; input was not sent",
+    )
 }
 
 struct ValidatedAgentPrompt {
     id: String,
+    target: String,
     ws_idx: usize,
     pane_id: crate::layout::PaneId,
     expected_agent: crate::detect::Agent,
     agent: crate::api::schema::AgentInfo,
-    new_command: Option<&'static str>,
+    text: String,
+    submission_deadline: Option<std::time::Instant>,
+    agent_new: bool,
 }
 
 fn agent_not_ready(id: String, target: &str) -> String {
@@ -1143,6 +1187,7 @@ mod tests {
             crate::api::schema::AgentNewParams {
                 target: "reviewer".into(),
                 timeout_ms: None,
+                dispatch_context: None,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&response).unwrap();
@@ -1153,35 +1198,72 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"/clear"));
         assert_eq!(rx.try_recv().unwrap(), Bytes::from_static(b"\r"));
         assert!(rx.try_recv().is_err());
+
+        let pane_id = app.public_pane_id(0, pane_id).unwrap();
+        let report = app.handle_pane_report_agent_session(
+            "report".into(),
+            crate::api::schema::PaneReportAgentSessionParams {
+                pane_id,
+                source: "mistral-vibe".into(),
+                agent: "vibe".into(),
+                seq: Some(1),
+                agent_session_id: Some("session-after-clear".into()),
+                agent_session_path: None,
+                session_start_source: Some("clear".into()),
+                resume_argv: None,
+            },
+        );
+        let _: SuccessResponse = serde_json::from_str(&report).unwrap();
+        let response = app.handle_agent_get(
+            "get".into(),
+            crate::api::schema::AgentTarget {
+                target: "reviewer".into(),
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::AgentInfo { agent } = success.result else {
+            panic!("expected agent info after session report");
+        };
+        assert_eq!(agent.agent_status, AgentStatus::Idle);
+        assert_eq!(agent.session_id(), Some("session-after-clear"));
     }
 
     #[test]
-    fn agent_new_prompt_params_propagate_submission_timeout() {
-        let before = std::time::Instant::now();
-        let params = agent_new_prompt_params(
-            crate::api::schema::AgentNewParams {
+    fn agent_new_validation_preserves_app_snapshot_and_deadline() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut app = app_with_agent();
+            let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+            let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+                .attached_terminal_id
+                .clone();
+            let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+            terminal.set_agent_name("reviewer".into());
+            terminal.set_detected_state(Some(Agent::Vibe), AgentState::Idle);
+            let (runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+            app.state.insert_test_runtime(pane_id, runtime);
+            let before = app.agent_info(0, pane_id).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let context = crate::api::schema::AgentNewDispatchContext {
+                expected_terminal_id: before.terminal_id.clone(),
+                expected_pane_id: before.pane_id.clone(),
+                deadline: Some(deadline),
+            };
+            let params = agent_new_prompt_params(crate::api::schema::AgentNewParams {
                 target: "reviewer".into(),
                 timeout_ms: Some(30_000),
-            },
-            "/clear",
-        );
-        assert_eq!(params.target, "reviewer");
-        assert_eq!(params.text, "/clear");
-        let wait = params
-            .wait
-            .expect("timeout config reaches prompt submission");
-        assert_eq!(wait.timeout_ms, Some(30_000));
-        assert!(wait
-            .submission_deadline
-            .is_some_and(|deadline| deadline >= before));
-        let no_timeout = agent_new_prompt_params(
-            crate::api::schema::AgentNewParams {
-                target: "reviewer".into(),
-                timeout_ms: None,
-            },
-            "/clear",
-        );
-        assert!(no_timeout.wait.is_none());
+                dispatch_context: None,
+            });
+            let validated = app
+                .validate_agent_prompt("req".into(), &params, true, Some(&context))
+                .unwrap();
+            assert_eq!(validated.agent, before);
+            assert_eq!(validated.text, "/clear");
+            assert_eq!(validated.submission_deadline, Some(deadline));
+        });
     }
 
     #[tokio::test]
@@ -1248,6 +1330,7 @@ mod tests {
                 crate::api::schema::AgentNewParams {
                     target: target.into(),
                     timeout_ms,
+                    dispatch_context: None,
                 },
             );
             let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
@@ -1257,13 +1340,97 @@ mod tests {
                 "rejected target received terminal input"
             );
         }
+
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_agent_name("reviewer".into());
+        terminal.set_detected_state(Some(Agent::Vibe), AgentState::Idle);
+        let (runtime, mut rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.state.insert_test_runtime(pane_id, runtime);
+        let before = app.agent_info(0, pane_id).unwrap();
+        let expired = crate::api::schema::AgentNewParams {
+            target: "reviewer".into(),
+            timeout_ms: None,
+            dispatch_context: Some(crate::api::schema::AgentNewDispatchContext {
+                expected_terminal_id: before.terminal_id,
+                expected_pane_id: before.pane_id,
+                deadline: Some(std::time::Instant::now() - Duration::from_millis(1)),
+            }),
+        };
+        let response = run_deferred_agent_new(&mut app, "expired", expired);
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_new_not_submitted");
+        assert!(
+            rx.try_recv().is_err(),
+            "expired request received terminal input"
+        );
+
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id_a = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let terminal_a = app.state.terminals.get_mut(&terminal_id_a).unwrap();
+        terminal_a.set_agent_name("reviewer".into());
+        terminal_a.set_detected_state(Some(Agent::Vibe), AgentState::Idle);
+        let before = app.agent_info(0, pane_id).unwrap();
+        let (runtime_a, mut rx_a) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.state.insert_test_runtime(pane_id, runtime_a);
+
+        let terminal_id_b = crate::terminal::TerminalId::alloc();
+        let mut terminal_b =
+            crate::terminal::TerminalState::new(terminal_id_b.clone(), std::env::temp_dir());
+        terminal_b.set_agent_name("reviewer".into());
+        terminal_b.set_detected_state(Some(Agent::Vibe), AgentState::Idle);
+        app.state
+            .terminals
+            .insert(terminal_id_b.clone(), terminal_b);
+        app.state.workspaces[0].tabs[0]
+            .panes
+            .get_mut(&pane_id)
+            .unwrap()
+            .attached_terminal_id = terminal_id_b;
+        let (runtime_b, mut rx_b) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.state.insert_test_runtime(pane_id, runtime_b);
+
+        let retargeted = crate::api::schema::AgentNewParams {
+            target: "reviewer".into(),
+            timeout_ms: None,
+            dispatch_context: Some(crate::api::schema::AgentNewDispatchContext {
+                expected_terminal_id: before.terminal_id,
+                expected_pane_id: before.pane_id,
+                deadline: None,
+            }),
+        };
+        let response = run_deferred_agent_new(&mut app, "retargeted", retargeted);
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_not_running");
+        assert!(rx_a.try_recv().is_err(), "old pane runtime received input");
+        assert!(rx_b.try_recv().is_err(), "retargeted pane received input");
     }
 
     fn run_deferred_agent_new(
         app: &mut App,
         id: &str,
-        params: crate::api::schema::AgentNewParams,
+        mut params: crate::api::schema::AgentNewParams,
     ) -> String {
+        if params.dispatch_context.is_none() {
+            if let Ok(resolved) = app.resolve_agent_target(&params.target) {
+                if let Some(before) = app.agent_info(resolved.ws_idx, resolved.pane_id) {
+                    params.dispatch_context = Some(crate::api::schema::AgentNewDispatchContext {
+                        expected_terminal_id: before.terminal_id,
+                        expected_pane_id: before.pane_id,
+                        deadline: params.timeout_ms.and_then(|timeout_ms| {
+                            std::time::Instant::now().checked_add(Duration::from_millis(timeout_ms))
+                        }),
+                    });
+                }
+            }
+        }
         let (respond_to, response_rx) = std::sync::mpsc::channel();
         assert!(app.handle_deferred_agent_api_request(
             crate::api::schema::Request {

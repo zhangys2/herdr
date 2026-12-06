@@ -1717,7 +1717,15 @@ impl PaneRuntimeIo {
                 #[cfg(unix)]
                 {
                     let _ = deadline;
-                    actor.queue_user_input_submission(text, enter, delay)
+                    match deadline {
+                        Some(deadline) => actor.queue_user_input_submission_with_deadline(
+                            text,
+                            enter,
+                            delay,
+                            Some(deadline),
+                        ),
+                        None => actor.queue_user_input_submission(text, enter, delay),
+                    }
                 }
             }
             #[cfg(test)]

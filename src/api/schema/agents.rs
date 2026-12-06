@@ -206,6 +206,13 @@ cli_params! {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentNewDispatchContext {
+    pub(crate) expected_terminal_id: String,
+    pub(crate) expected_pane_id: String,
+    pub(crate) deadline: Option<std::time::Instant>,
+}
+
 cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct AgentNewParams => AgentNewProjection {
@@ -213,6 +220,9 @@ cli_params! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
             .help("Wait this many milliseconds for the new conversation to settle (default: no overall timeout)")),
+        #[serde(skip)]
+        #[schemars(skip)]
+        pub(crate) dispatch_context: Option<AgentNewDispatchContext> => Field::new(None::<AgentNewDispatchContext>),
     }
 }
 

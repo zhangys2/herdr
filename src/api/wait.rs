@@ -137,8 +137,12 @@ pub(super) fn wait_for_agent(
     event_hub: &EventHub,
     running: &Arc<AtomicBool>,
 ) -> std::io::Result<Option<String>> {
+    let started = std::time::Instant::now();
+    let deadline = params
+        .timeout_ms
+        .and_then(|ms| started.checked_add(std::time::Duration::from_millis(ms)));
     let last_event_sequence = event_hub.current_sequence();
-    let initial = match agent_get(&request_id, &params.target, api_tx) {
+    let initial = match agent_get(&request_id, &params.target, api_tx, deadline) {
         Ok(agent) => agent,
         Err(response) => {
             return serde_json::to_string(&response)
@@ -156,7 +160,7 @@ pub(super) fn wait_for_agent(
         ResolvedAgentWait {
             target: params.target,
             until,
-            timeout_ms: params.timeout_ms,
+            deadline,
             initial,
             last_event_sequence,
             after_state_change_seq: None,
@@ -175,7 +179,7 @@ pub(super) fn wait_for_agent(
 }
 pub(super) fn agent_new(
     request_id: String,
-    params: AgentNewParams,
+    mut params: AgentNewParams,
     stream: &mut LocalStream,
     api_tx: &ApiRequestSender,
     event_hub: &EventHub,
@@ -189,15 +193,13 @@ pub(super) fn agent_new(
         )
         .map(Some);
     }
+    let target = params.target.clone();
     let started = std::time::Instant::now();
+    let deadline = params
+        .timeout_ms
+        .and_then(|ms| started.checked_add(std::time::Duration::from_millis(ms)));
     let last_event_sequence = event_hub.current_sequence();
-    let before = match agent_get_for_prompt(
-        &request_id,
-        &params.target,
-        api_tx,
-        params.timeout_ms,
-        started,
-    ) {
+    let before = match agent_get_for_prompt(&request_id, &params.target, api_tx, deadline) {
         Ok(agent) => agent,
         Err(error) => {
             return serde_json::to_string(&error)
@@ -205,30 +207,34 @@ pub(super) fn agent_new(
                 .map_err(std::io::Error::other)
         }
     };
-    // The app validates the agent kind and state at the moment it submits the
-    // command; this side only tracks the outcome.
-    let response = dispatch_to_app_with_caller_timeout(
+    params.dispatch_context = Some(crate::api::schema::AgentNewDispatchContext {
+        expected_terminal_id: before.terminal_id.clone(),
+        expected_pane_id: before.pane_id.clone(),
+        deadline,
+    });
+    let response = dispatch_agent_new_with_deadline(
         Request {
             id: request_id.clone(),
-            method: Method::AgentNew(params.clone()),
+            method: Method::AgentNew(params),
         },
         api_tx,
-        remaining_timeout_ms(params.timeout_ms, started).map(std::time::Duration::from_millis),
+        deadline,
     );
     let submitted = match agent_from_response(&request_id, &response) {
         Ok(agent) => agent,
-        Err(error) if error.error.code == "server_unavailable" && params.timeout_ms.is_some() => {
-            let current = match agent_get(&request_id, &params.target, api_tx) {
-                Ok(agent) => agent,
-                Err(error) => return agent_wait_probe_error(error).map(Some),
-            };
-            return agent_new_timeout_response(
-                &request_id,
-                "timeout",
+        Err(error) if matches!(error.error.code.as_str(), "timeout" | "server_unavailable") => {
+            let current = agent_get_for_diagnostic(&request_id, &target, api_tx)
+                .unwrap_or_else(|_| before.clone());
+            if !agent_wait_identity_matches(
                 &current,
-                before.session_id(),
-            )
-            .map(Some);
+                &before.terminal_id,
+                &before.pane_id,
+                before.name.as_deref().filter(|name| *name == target),
+                before.agent.as_deref(),
+            ) {
+                return agent_wait_not_running(request_id).map(Some);
+            }
+            return agent_new_unconfirmed_timeout(&request_id, &current).map(Some);
         }
         Err(error) => {
             return serde_json::to_string(&error)
@@ -239,17 +245,16 @@ pub(super) fn agent_new(
     if !agent_wait_identity_matches(
         &submitted,
         &before.terminal_id,
-        before.name.as_deref().filter(|name| *name == params.target),
+        &before.pane_id,
+        before.name.as_deref().filter(|name| *name == target),
         before.agent.as_deref(),
     ) {
         return agent_wait_not_running(request_id).map(Some);
     }
     wait_for_agent_new(
         request_id,
-        params.target,
-        params.timeout_ms,
-        started,
-        before,
+        target.to_owned(),
+        deadline,
         submitted,
         last_event_sequence,
         stream,
@@ -275,9 +280,6 @@ fn agent_new_effect_deadline_response(
     before_session_id: Option<&str>,
     current: crate::api::schema::AgentInfo,
 ) -> std::io::Result<String> {
-    if agent_new_session_confirmed(before_session_id, &current) {
-        return agent_wait_success(request_id.to_owned(), current);
-    }
     match current.agent_status {
         crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done => {
             agent_new_timeout_response(
@@ -351,9 +353,7 @@ fn agent_new_before_session_id(kind: &AgentWaitTimeoutKind) -> Option<&str> {
 fn wait_for_agent_new(
     request_id: String,
     target: String,
-    timeout_ms: Option<u64>,
-    started: std::time::Instant,
-    before: crate::api::schema::AgentInfo,
+    deadline: Option<std::time::Instant>,
     current: crate::api::schema::AgentInfo,
     last_event_sequence: u64,
     stream: &mut LocalStream,
@@ -370,13 +370,13 @@ fn wait_for_agent_new(
         ResolvedAgentWait {
             target,
             until: Vec::new(),
-            timeout_ms: remaining_timeout_ms(timeout_ms, started),
-            initial: current,
+            deadline,
+            initial: current.clone(),
             last_event_sequence,
             after_state_change_seq: None,
             accept_transient_status: false,
             timeout_kind: AgentWaitTimeoutKind::AgentNew {
-                before_session_id: before.session_id().map(str::to_owned),
+                before_session_id: current.session_id().map(str::to_owned),
                 effect_deadline,
                 initially_working,
             },
@@ -415,13 +415,10 @@ pub(super) fn prompt_agent(
     };
 
     let wait_started = std::time::Instant::now();
-    let before_prompt = match agent_get_for_prompt(
-        &request_id,
-        &params.target,
-        api_tx,
-        wait.timeout_ms,
-        wait_started,
-    ) {
+    let deadline = wait
+        .timeout_ms
+        .and_then(|ms| wait_started.checked_add(std::time::Duration::from_millis(ms)));
+    let before_prompt = match agent_get_for_prompt(&request_id, &params.target, api_tx, deadline) {
         Ok(agent) => agent,
         Err(response) => {
             return serde_json::to_string(&response)
@@ -433,9 +430,7 @@ pub(super) fn prompt_agent(
         before_prompt.agent_status == crate::api::schema::AgentStatus::Working;
     let target = params.target.clone();
     if let Some(prompt_wait) = params.wait.as_mut() {
-        prompt_wait.submission_deadline = wait
-            .timeout_ms
-            .map(|timeout_ms| wait_started + std::time::Duration::from_millis(timeout_ms));
+        prompt_wait.submission_deadline = deadline;
     }
     let last_event_sequence = event_hub.current_sequence();
     let prompt_request = Request {
@@ -446,7 +441,7 @@ pub(super) fn prompt_agent(
     let prompt_response = dispatch_to_app_with_caller_timeout(
         prompt_request,
         api_tx,
-        remaining_timeout_ms(wait.timeout_ms, wait_started).map(std::time::Duration::from_millis),
+        deadline.map(|deadline| deadline.saturating_duration_since(std::time::Instant::now())),
     );
     #[cfg(not(windows))]
     let prompt_response = dispatch_to_app_with_timeout(prompt_request, api_tx, None);
@@ -456,6 +451,7 @@ pub(super) fn prompt_agent(
     if !agent_wait_identity_matches(
         &prompted,
         &before_prompt.terminal_id,
+        &before_prompt.pane_id,
         before_prompt.name.as_deref().filter(|name| *name == target),
         before_prompt.agent.as_deref(),
     ) {
@@ -484,12 +480,19 @@ pub(super) fn prompt_agent(
                 },
             ),
         };
+        let effect_cutoff = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(effect_timeout_ms));
+        let activity_deadline = match (deadline, effect_cutoff) {
+            (Some(caller), Some(effect)) => Some(caller.min(effect)),
+            (Some(caller), None) | (None, Some(caller)) => Some(caller),
+            (None, None) => None,
+        };
         let Some(outcome) = wait_for_resolved_agent(
             request_id.clone(),
             ResolvedAgentWait {
                 target: target.clone(),
                 until: prompt_activity_statuses(),
-                timeout_ms: Some(effect_timeout_ms),
+                deadline: activity_deadline,
                 initial,
                 last_event_sequence,
                 after_state_change_seq: Some(prompt_state_change_seq),
@@ -518,10 +521,8 @@ pub(super) fn prompt_agent(
         ResolvedAgentWait {
             target,
             until,
-            timeout_ms: remaining_timeout_ms(wait.timeout_ms, wait_started),
+            deadline,
             initial,
-            // Replay from before submission so terminal lifecycle events consumed by
-            // the activity gate still terminate this settled-state wait.
             last_event_sequence,
             after_state_change_seq: None,
             accept_transient_status: false,
@@ -563,7 +564,7 @@ fn agent_prompt_success(
 struct ResolvedAgentWait {
     target: String,
     until: Vec<crate::api::schema::AgentStatus>,
-    timeout_ms: Option<u64>,
+    deadline: Option<std::time::Instant>,
     initial: crate::api::schema::AgentInfo,
     last_event_sequence: u64,
     after_state_change_seq: Option<u64>,
@@ -597,10 +598,9 @@ fn wait_for_resolved_agent(
     event_hub: &EventHub,
     running: &Arc<AtomicBool>,
 ) -> std::io::Result<Option<AgentWaitOutcome>> {
-    let deadline = wait
-        .timeout_ms
-        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+    let deadline = wait.deadline;
     let expected_terminal_id = wait.initial.terminal_id.clone();
+    let expected_pane_id = wait.initial.pane_id.clone();
     let expected_name = wait
         .initial
         .name
@@ -609,6 +609,7 @@ fn wait_for_resolved_agent(
         .cloned();
     let expected_agent = wait.initial.agent.clone();
     let pane_id = wait.initial.pane_id.clone();
+    let mut current = wait.initial.clone();
     let mut last_event_sequence = wait.last_event_sequence;
     let is_agent_new = matches!(&wait.timeout_kind, AgentWaitTimeoutKind::AgentNew { .. });
     let mut observed_working = matches!(
@@ -672,7 +673,9 @@ fn wait_for_resolved_agent(
                     }
                     should_probe = true;
                 }
-                EventData::PaneUpdated { pane } if pane.pane_id == pane_id => should_probe = true,
+                EventData::PaneUpdated { pane } if pane.pane_id == pane_id => {
+                    should_probe = true;
+                }
                 EventData::PaneMoved {
                     previous_pane_id, ..
                 } if previous_pane_id == pane_id => {
@@ -697,106 +700,82 @@ fn wait_for_resolved_agent(
         }
 
         if should_probe {
-            let current = match agent_get(&request_id, &wait.target, api_tx) {
-                Ok(agent) => agent,
+            match agent_get(&request_id, &wait.target, api_tx, deadline) {
+                Ok(agent) => {
+                    if !agent_wait_identity_matches(
+                        &agent,
+                        &expected_terminal_id,
+                        &expected_pane_id,
+                        expected_name.as_deref(),
+                        expected_agent.as_deref(),
+                    ) {
+                        return agent_wait_not_running(request_id)
+                            .map(AgentWaitOutcome::Response)
+                            .map(Some);
+                    }
+                    if is_agent_new {
+                        match agent.agent_status {
+                            crate::api::schema::AgentStatus::Working => observed_working = true,
+                            crate::api::schema::AgentStatus::Blocked => {
+                                return agent_new_error(
+                                    &request_id,
+                                    "agent_blocked",
+                                    "agent became blocked while starting a new conversation",
+                                )
+                                .map(AgentWaitOutcome::Response)
+                                .map(Some);
+                            }
+                            crate::api::schema::AgentStatus::Unknown => {
+                                return agent_new_error(
+                                    &request_id,
+                                    "agent_not_ready",
+                                    "agent state became unknown while starting a new conversation",
+                                )
+                                .map(AgentWaitOutcome::Response)
+                                .map(Some);
+                            }
+                            crate::api::schema::AgentStatus::Idle
+                            | crate::api::schema::AgentStatus::Done => {
+                                let before_session_id =
+                                    agent_new_before_session_id(&wait.timeout_kind);
+                                if observed_working
+                                    || before_session_id.is_some_and(|before| {
+                                        agent_session_changed(Some(before), &agent)
+                                    })
+                                {
+                                    return Ok(Some(AgentWaitOutcome::Matched(Box::new(agent))));
+                                }
+                            }
+                        }
+                    } else {
+                        if let Some(status) = matched_event_status {
+                            let mut matched = agent;
+                            matched.agent_status = status;
+                            return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                        }
+                        if agent_wait_matches(&agent, &wait.until, wait.after_state_change_seq) {
+                            return Ok(Some(AgentWaitOutcome::Matched(Box::new(agent))));
+                        }
+                    }
+                    current = agent;
+                }
+                Err(response)
+                    if response.error.code == "timeout"
+                        && deadline
+                            .is_some_and(|deadline| std::time::Instant::now() >= deadline) =>
+                {
+                    // The caller budget is exhausted; keep the last identity-checked state.
+                }
                 Err(response) => {
                     return agent_wait_probe_error(response)
                         .map(AgentWaitOutcome::Response)
                         .map(Some);
-                }
-            };
-            if !agent_wait_identity_matches(
-                &current,
-                &expected_terminal_id,
-                expected_name.as_deref(),
-                expected_agent.as_deref(),
-            ) {
-                return agent_wait_not_running(request_id)
-                    .map(AgentWaitOutcome::Response)
-                    .map(Some);
-            }
-            if is_agent_new {
-                match current.agent_status {
-                    crate::api::schema::AgentStatus::Working => observed_working = true,
-                    crate::api::schema::AgentStatus::Blocked => {
-                        return agent_new_error(
-                            &request_id,
-                            "agent_blocked",
-                            "agent became blocked while starting a new conversation",
-                        )
-                        .map(AgentWaitOutcome::Response)
-                        .map(Some);
-                    }
-                    crate::api::schema::AgentStatus::Unknown => {
-                        return agent_new_error(
-                            &request_id,
-                            "agent_not_ready",
-                            "agent state became unknown while starting a new conversation",
-                        )
-                        .map(AgentWaitOutcome::Response)
-                        .map(Some);
-                    }
-                    crate::api::schema::AgentStatus::Idle
-                    | crate::api::schema::AgentStatus::Done => {
-                        if observed_working
-                            || matches!(
-                                &wait.timeout_kind,
-                                AgentWaitTimeoutKind::AgentNew {
-                                    before_session_id,
-                                    ..
-                                } if agent_session_changed(before_session_id.as_deref(), &current)
-                            )
-                        {
-                            return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
-                        }
-                    }
-                }
-            } else {
-                if let Some(status) = matched_event_status {
-                    let mut matched = current;
-                    matched.agent_status = status;
-                    return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
-                }
-                if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
-                    return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
                 }
             }
             should_probe = is_agent_new;
         }
 
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-            let current = match agent_get(&request_id, &wait.target, api_tx) {
-                Ok(agent) => agent,
-                Err(response) => {
-                    return agent_wait_probe_error(response)
-                        .map(AgentWaitOutcome::Response)
-                        .map(Some);
-                }
-            };
-            if !agent_wait_identity_matches(
-                &current,
-                &expected_terminal_id,
-                expected_name.as_deref(),
-                expected_agent.as_deref(),
-            ) {
-                return agent_wait_not_running(request_id)
-                    .map(AgentWaitOutcome::Response)
-                    .map(Some);
-            }
-            if is_agent_new {
-                let before_session_id = agent_new_before_session_id(&wait.timeout_kind);
-                return agent_new_timeout_response(
-                    &request_id,
-                    "timeout",
-                    &current,
-                    before_session_id,
-                )
-                .map(AgentWaitOutcome::Response)
-                .map(Some);
-            }
-            if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
-                return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
-            }
             return agent_wait_timeout(request_id, wait.timeout_kind, &current)
                 .map(AgentWaitOutcome::Response)
                 .map(Some);
@@ -811,8 +790,15 @@ fn wait_for_resolved_agent(
                 } if std::time::Instant::now() >= *deadline
             );
         if effect_deadline_reached {
-            let current = match agent_get(&request_id, &wait.target, api_tx) {
+            let final_state = match agent_get(&request_id, &wait.target, api_tx, deadline) {
                 Ok(agent) => agent,
+                Err(response)
+                    if response.error.code == "timeout"
+                        && deadline
+                            .is_some_and(|deadline| std::time::Instant::now() >= deadline) =>
+                {
+                    current
+                }
                 Err(response) => {
                     return agent_wait_probe_error(response)
                         .map(AgentWaitOutcome::Response)
@@ -820,8 +806,9 @@ fn wait_for_resolved_agent(
                 }
             };
             if !agent_wait_identity_matches(
-                &current,
+                &final_state,
                 &expected_terminal_id,
+                &expected_pane_id,
                 expected_name.as_deref(),
                 expected_agent.as_deref(),
             ) {
@@ -832,7 +819,7 @@ fn wait_for_resolved_agent(
             return agent_new_effect_deadline_response(
                 &request_id,
                 agent_new_before_session_id(&wait.timeout_kind),
-                current,
+                final_state,
             )
             .map(AgentWaitOutcome::Response)
             .map(Some);
@@ -865,10 +852,12 @@ fn agent_wait_statuses(
 fn agent_wait_identity_matches(
     agent: &crate::api::schema::AgentInfo,
     expected_terminal_id: &str,
+    expected_pane_id: &str,
     expected_name: Option<&str>,
     expected_agent: Option<&str>,
 ) -> bool {
     agent.terminal_id == expected_terminal_id
+        && agent.pane_id == expected_pane_id
         && expected_name.is_none_or(|name| agent.name.as_deref() == Some(name))
         && match (expected_agent, agent.agent.as_deref()) {
             (Some(expected), Some(current)) => expected == current,
@@ -890,26 +879,7 @@ fn agent_get(
     request_id: &str,
     target: &str,
     api_tx: &ApiRequestSender,
-) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
-    let response = dispatch_to_app_with_timeout(
-        Request {
-            id: format!("{request_id}:agent"),
-            method: Method::AgentGet(crate::api::schema::AgentTarget {
-                target: target.to_string(),
-            }),
-        },
-        api_tx,
-        Some(APP_RESPONSE_TIMEOUT),
-    );
-    agent_from_response(request_id, &response)
-}
-
-fn agent_get_for_prompt(
-    request_id: &str,
-    target: &str,
-    api_tx: &ApiRequestSender,
-    total_timeout_ms: Option<u64>,
-    started: std::time::Instant,
+    deadline: Option<std::time::Instant>,
 ) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
     let request = Request {
         id: format!("{request_id}:agent"),
@@ -917,18 +887,89 @@ fn agent_get_for_prompt(
             target: target.to_string(),
         }),
     };
-    let remaining_ms = remaining_timeout_ms(total_timeout_ms, started);
-    let response = match remaining_ms {
-        Some(timeout_ms) if timeout_ms <= APP_RESPONSE_TIMEOUT.as_millis() as u64 => {
-            dispatch_to_app_with_caller_timeout(
-                request,
-                api_tx,
-                Some(std::time::Duration::from_millis(timeout_ms)),
-            )
-        }
-        _ => dispatch_to_app_with_timeout(request, api_tx, Some(APP_RESPONSE_TIMEOUT)),
+    agent_from_response(request_id, &dispatch_agent_probe(request, api_tx, deadline))
+}
+
+fn agent_get_for_prompt(
+    request_id: &str,
+    target: &str,
+    api_tx: &ApiRequestSender,
+    deadline: Option<std::time::Instant>,
+) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
+    let request = Request {
+        id: format!("{request_id}:agent"),
+        method: Method::AgentGet(crate::api::schema::AgentTarget {
+            target: target.to_string(),
+        }),
     };
-    agent_from_response(request_id, &response)
+    agent_from_response(request_id, &dispatch_agent_probe(request, api_tx, deadline))
+}
+
+fn dispatch_agent_probe(
+    request: Request,
+    api_tx: &ApiRequestSender,
+    deadline: Option<std::time::Instant>,
+) -> String {
+    let timeout = deadline
+        .map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()))
+        .unwrap_or(APP_RESPONSE_TIMEOUT)
+        .min(APP_RESPONSE_TIMEOUT);
+    if timeout.is_zero() {
+        return serde_json::to_string(&ErrorResponse {
+            id: request.id,
+            error: ErrorBody {
+                code: "timeout".into(),
+                message: "caller deadline expired before agent probe".into(),
+            },
+        })
+        .unwrap_or_default();
+    }
+    dispatch_to_app_with_caller_timeout(request, api_tx, Some(timeout))
+}
+
+fn dispatch_agent_new_with_deadline(
+    request: Request,
+    api_tx: &ApiRequestSender,
+    deadline: Option<std::time::Instant>,
+) -> String {
+    match deadline {
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return serde_json::to_string(&ErrorResponse {
+                    id: request.id,
+                    error: ErrorBody {
+                        code: "agent_new_not_submitted".into(),
+                        message: "agent.new expired before dispatch; input was not sent".into(),
+                    },
+                })
+                .unwrap_or_default();
+            }
+            dispatch_to_app_with_caller_timeout(request, api_tx, Some(remaining))
+        }
+        None => dispatch_to_app_with_timeout(request, api_tx, None),
+    }
+}
+
+fn agent_get_for_diagnostic(
+    request_id: &str,
+    target: &str,
+    api_tx: &ApiRequestSender,
+) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
+    let deadline = std::time::Instant::now().checked_add(std::time::Duration::from_millis(250));
+    agent_get(request_id, target, api_tx, deadline)
+}
+
+fn agent_new_unconfirmed_timeout(
+    request_id: &str,
+    current: &crate::api::schema::AgentInfo,
+) -> std::io::Result<String> {
+    let status = format!("{:?}", current.agent_status).to_ascii_lowercase();
+    agent_new_error(
+        request_id,
+        "timeout",
+        &format!("agent.new submission outcome is unknown; diagnostic state is {status}; no uncorrelated state was treated as success"),
+    )
 }
 
 fn agent_from_response(
@@ -1195,6 +1236,7 @@ mod tests {
         let params = |timeout_ms| AgentNewParams {
             target: "new".into(),
             timeout_ms,
+            dispatch_context: None,
         };
         assert!(!params(Some(0)).timeout_is_valid());
         assert!(params(Some(1)).timeout_is_valid());
@@ -1340,7 +1382,7 @@ mod tests {
 
         static NEXT_SOCKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "herdr-agent-new-wait-{}-{}.sock",
+            "herdr-agent-new-poll-{}-{}.sock",
             std::process::id(),
             NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
@@ -1350,8 +1392,10 @@ mod tests {
         let (api_tx, mut api_rx) =
             tokio::sync::mpsc::unbounded_channel::<crate::api::ApiRequestMessage>();
         let responder = std::thread::spawn(move || {
-            for session_id in ["old-session", "new-session"] {
-                let message = api_rx.blocking_recv().expect("agent probe request");
+            for session_id in ["session-a", "session-b"] {
+                let Some(message) = api_rx.blocking_recv() else {
+                    return;
+                };
                 let response = serde_json::to_string(&SuccessResponse {
                     id: message.request.id,
                     result: ResponseResult::AgentInfo {
@@ -1359,30 +1403,17 @@ mod tests {
                     },
                 })
                 .unwrap();
-                message.respond_to.send(response).unwrap();
+                let _ = message.respond_to.send(response);
             }
         });
         let event_hub = EventHub::default();
         let running = Arc::new(AtomicBool::new(true));
-        let started = std::time::Instant::now();
-        let outcome = wait_for_resolved_agent(
+        let response = wait_for_agent_new(
             "new".into(),
-            ResolvedAgentWait {
-                target: "pane".into(),
-                until: Vec::new(),
-                timeout_ms: Some(10_000),
-                initial: agent("old-session"),
-                last_event_sequence: 0,
-                after_state_change_seq: None,
-                accept_transient_status: false,
-                timeout_kind: AgentWaitTimeoutKind::AgentNew {
-                    before_session_id: Some("old-session".into()),
-                    effect_deadline: Some(
-                        std::time::Instant::now() + std::time::Duration::from_secs(5),
-                    ),
-                    initially_working: false,
-                },
-            },
+            "reviewer".into(),
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(1)),
+            agent("session-a"),
+            0,
             &mut server,
             &api_tx,
             &event_hub,
@@ -1390,15 +1421,99 @@ mod tests {
         )
         .unwrap()
         .expect("wait remains connected");
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(1),
-            "session-only change should be observed by polling before effect deadline"
-        );
-        let AgentWaitOutcome::Matched(agent) = outcome else {
-            panic!("expected session change to complete agent.new");
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::AgentInfo { agent } = success.result else {
+            panic!("session-only change should match without status events");
         };
         assert_eq!(agent.agent_status, crate::api::schema::AgentStatus::Idle);
-        assert_eq!(agent.session_id(), Some("new-session"));
+        assert_eq!(agent.session_id(), Some("session-b"));
+        drop(api_tx);
+        responder.join().unwrap();
+        drop(client);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn agent_new_uses_app_submission_session_as_baseline() {
+        use interprocess::local_socket::traits::Listener as _;
+
+        fn agent(session_id: &str) -> crate::api::schema::AgentInfo {
+            serde_json::from_value(serde_json::json!({
+                "terminal_id": "term",
+                "agent": "vibe",
+                "agent_status": crate::api::schema::AgentStatus::Idle,
+                "agent_session": {
+                    "source": "plugin",
+                    "agent": "vibe",
+                    "kind": "id",
+                    "value": session_id
+                },
+                "workspace_id": "workspace",
+                "tab_id": "tab",
+                "pane_id": "pane",
+                "name": "reviewer",
+                "focused": false,
+                "revision": 0
+            }))
+            .unwrap()
+        }
+
+        static NEXT_SOCKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "herdr-agent-new-baseline-{}-{}.sock",
+            std::process::id(),
+            NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let listener = crate::ipc::bind_local_listener(&path).unwrap();
+        let client = crate::ipc::connect_local_stream(&path).unwrap();
+        let mut server = listener.accept().unwrap();
+        let (api_tx, mut api_rx) =
+            tokio::sync::mpsc::unbounded_channel::<crate::api::ApiRequestMessage>();
+        let responder = std::thread::spawn(move || {
+            let mut preflight = true;
+            while let Some(message) = api_rx.blocking_recv() {
+                let result = match message.request.method {
+                    Method::AgentNew(_) => ResponseResult::AgentPrompted {
+                        agent: agent("session-b"),
+                    },
+                    Method::AgentGet(_) if preflight => {
+                        preflight = false;
+                        ResponseResult::AgentInfo {
+                            agent: agent("session-a"),
+                        }
+                    }
+                    Method::AgentGet(_) => ResponseResult::AgentInfo {
+                        agent: agent("session-b"),
+                    },
+                    method => panic!("unexpected request: {method:?}"),
+                };
+                let response = serde_json::to_string(&SuccessResponse {
+                    id: message.request.id,
+                    result,
+                })
+                .unwrap();
+                let _ = message.respond_to.send(response);
+            }
+        });
+        let event_hub = EventHub::default();
+        let running = Arc::new(AtomicBool::new(true));
+        let response = agent_new(
+            "new".into(),
+            AgentNewParams {
+                target: "reviewer".into(),
+                timeout_ms: Some(200),
+                dispatch_context: None,
+            },
+            &mut server,
+            &api_tx,
+            &event_hub,
+            &running,
+        )
+        .unwrap()
+        .expect("agent.new response");
+        let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "timeout");
+        drop(api_tx);
         responder.join().unwrap();
         drop(client);
         std::fs::remove_file(path).unwrap();

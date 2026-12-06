@@ -77,6 +77,7 @@ enum PtyIoDataCommand {
         text: Bytes,
         enter: Bytes,
         delay: Duration,
+        deadline: Option<Instant>,
         reply: std_mpsc::Sender<std::io::Result<()>>,
     },
 }
@@ -151,6 +152,16 @@ impl PtyIoActorHandle {
         enter: Bytes,
         delay: Duration,
     ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
+        self.queue_user_input_submission_with_deadline(text, enter, delay, None)
+    }
+
+    pub(crate) fn queue_user_input_submission_with_deadline(
+        &self,
+        text: Bytes,
+        enter: Bytes,
+        delay: Duration,
+        deadline: Option<Instant>,
+    ) -> std::io::Result<std_mpsc::Receiver<std::io::Result<()>>> {
         let user_writes = self
             .user_writes
             .lock()
@@ -167,6 +178,7 @@ impl PtyIoActorHandle {
                 text,
                 enter,
                 delay,
+                deadline,
                 reply: reply_tx,
             })
             .map_err(|err| match err {
@@ -468,6 +480,7 @@ struct PtyIoActorRunner {
 struct ActiveSubmission {
     enter: Bytes,
     delay: Duration,
+    deadline: Option<Instant>,
     phase: SubmissionPhase,
     reply: std_mpsc::Sender<std::io::Result<()>>,
 }
@@ -652,9 +665,17 @@ impl PtyIoActorRunner {
                 text,
                 enter,
                 delay,
+                deadline,
                 reply,
             } => {
-                if self.state == ActorState::Running {
+                if self.state != ActorState::Running {
+                    let _ = reply.send(Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "pty actor is not accepting input",
+                    )));
+                } else if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    let _ = reply.send(Err(input_submission_deadline_elapsed_error()));
+                } else {
                     let phase = if text.is_empty() {
                         SubmissionPhase::WaitingUntil(Instant::now() + delay)
                     } else {
@@ -664,14 +685,10 @@ impl PtyIoActorRunner {
                     self.active_submission = Some(ActiveSubmission {
                         enter,
                         delay,
+                        deadline,
                         phase,
                         reply,
                     });
-                } else {
-                    let _ = reply.send(Err(std::io::Error::new(
-                        std::io::ErrorKind::BrokenPipe,
-                        "pty actor is not accepting input",
-                    )));
                 }
             }
         }
@@ -884,6 +901,15 @@ impl PtyIoActorRunner {
     }
 
     fn schedule_submission_enter(&mut self) {
+        if self
+            .active_submission
+            .as_ref()
+            .and_then(|submission| submission.deadline)
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            self.fail_active_submission(input_submission_deadline_elapsed_error());
+            return;
+        }
         let Some(ActiveSubmission {
             enter,
             phase: SubmissionPhase::WaitingUntil(deadline),
@@ -905,12 +931,16 @@ impl PtyIoActorRunner {
     }
 
     fn poll_timeout_ms(&self) -> i32 {
-        let Some(ActiveSubmission {
-            phase: SubmissionPhase::WaitingUntil(deadline),
-            ..
-        }) = self.active_submission.as_ref()
-        else {
+        let Some(submission) = self.active_submission.as_ref() else {
             return ACTOR_IDLE_POLL_MS;
+        };
+        let deadline = match &submission.phase {
+            SubmissionPhase::WaitingUntil(delay_deadline) => submission
+                .deadline
+                .map_or(*delay_deadline, |cutoff| *delay_deadline.min(&cutoff)),
+            SubmissionPhase::WritingText | SubmissionPhase::WritingEnter => {
+                return ACTOR_IDLE_POLL_MS;
+            }
         };
         deadline
             .saturating_duration_since(Instant::now())
@@ -1037,6 +1067,13 @@ fn input_submission_closed_error() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::BrokenPipe,
         "PTY actor closed during input submission",
+    )
+}
+
+fn input_submission_deadline_elapsed_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "PTY input submission deadline elapsed",
     )
 }
 
@@ -1220,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn actor_completes_empty_submission_parts() {
+    fn agent_new_actor_rejects_expired_queued_input() {
         let (handle, mut peer, _read_rx) = actor_with_socket_pair(false);
         peer.set_read_timeout(Some(Duration::from_secs(1)))
             .expect("peer timeout");
@@ -1259,6 +1296,51 @@ mod tests {
             .join()
             .expect("handoff thread joins")
             .expect("handoff resumes without an idle poll after submission");
+        handle.shutdown();
+
+        let (handle, mut peer, _read_rx) = actor_with_socket_pair(false);
+        peer.set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("peer timeout");
+        let active = handle
+            .queue_user_input_submission(
+                Bytes::from_static(b"first"),
+                Bytes::from_static(b"\r"),
+                Duration::from_millis(150),
+            )
+            .expect("active submission queues");
+        let mut first_text = [0; 5];
+        peer.read_exact(&mut first_text)
+            .expect("peer receives first submission");
+        assert_eq!(&first_text, b"first");
+        let queued = handle
+            .queue_user_input_submission_with_deadline(
+                Bytes::from_static(b"late"),
+                Bytes::from_static(b"\r"),
+                Duration::ZERO,
+                Some(Instant::now() + Duration::from_millis(30)),
+            )
+            .expect("queued submission accepted before its deadline");
+        let mut first_enter = [0; 1];
+        peer.read_exact(&mut first_enter)
+            .expect("peer receives first submission enter");
+        assert_eq!(first_enter, *b"\r");
+        active
+            .recv_timeout(Duration::from_secs(1))
+            .expect("first submission completion")
+            .expect("first submission succeeds");
+        let error = queued
+            .recv_timeout(Duration::from_secs(1))
+            .expect("expired queued submission completion")
+            .expect_err("expired queued submission is rejected");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        let mut unexpected = [0; 1];
+        let error = peer
+            .read(&mut unexpected)
+            .expect_err("no queued input is written");
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
         handle.shutdown();
     }
 

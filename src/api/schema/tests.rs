@@ -159,6 +159,7 @@ fn agent_new_request_round_trips_as_a_json_api_method() {
         method: Method::AgentNew(AgentNewParams {
             target: "reviewer".into(),
             timeout_ms: Some(12_000),
+            dispatch_context: None,
         }),
     };
     let json = serde_json::to_value(&request).unwrap();
