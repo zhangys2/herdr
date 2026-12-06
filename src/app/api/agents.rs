@@ -85,26 +85,32 @@ impl App {
         respond_to: std::sync::mpsc::Sender<String>,
     ) -> bool {
         let id = request.id;
-        let params = match request.method {
-            crate::api::schema::Method::AgentPrompt(params) => params,
+        let (mut params, agent_new) = match request.method {
+            crate::api::schema::Method::AgentPrompt(params) => (params, false),
             crate::api::schema::Method::AgentNew(new) => {
-                match self.validate_agent_new(id.clone(), &new) {
-                    Ok(command) => agent_new_prompt_params(new, command),
-                    Err(response) => {
-                        let _ = respond_to.send(response);
-                        return true;
-                    }
+                if !new.timeout_is_valid() {
+                    let response = encode_error(
+                        id.clone(),
+                        "invalid_agent_timeout",
+                        AgentNewParams::INVALID_TIMEOUT_MESSAGE,
+                    );
+                    let _ = respond_to.send(response);
+                    return true;
                 }
+                (agent_new_prompt_params(new, ""), true)
             }
             _ => return false,
         };
-        let validated = match self.validate_agent_prompt(id, &params) {
+        let validated = match self.validate_agent_prompt(id, &params, agent_new) {
             Ok(validated) => validated,
             Err(response) => {
                 let _ = respond_to.send(response);
                 return true;
             }
         };
+        if let Some(command) = validated.new_command {
+            params.text = command.into();
+        }
         // Start the completion waiter before submitting, so a refused thread
         // fails the request while nothing has been sent yet.
         let (handoff_tx, handoff_rx) = std::sync::mpsc::channel::<(
@@ -147,93 +153,14 @@ impl App {
         true
     }
 
-    /// Runs every check that can reject `agent.new` without touching the pane and
-    /// returns the prompt that starts the new conversation.
-    fn validate_agent_new(
-        &self,
-        id: String,
-        params: &AgentNewParams,
-    ) -> Result<&'static str, String> {
-        if !params.timeout_is_valid() {
-            return Err(encode_error(
-                id,
-                "invalid_agent_timeout",
-                AgentNewParams::INVALID_TIMEOUT_MESSAGE,
-            ));
-        }
-        let resolved = match self.resolve_agent_target(&params.target) {
-            Ok(resolved) => resolved,
-            Err(err) => return Err(encode_error_body(id, self.agent_target_error_body(err))),
-        };
-        let Some(terminal_id) = self
-            .state
-            .workspaces
-            .get(resolved.ws_idx)
-            .and_then(|workspace| workspace.terminal_id(resolved.pane_id))
-            .cloned()
-        else {
-            return Err(agent_not_found(id, &params.target));
-        };
-        let Some(terminal) = self.state.terminals.get(&terminal_id) else {
-            return Err(agent_not_found(id, &params.target));
-        };
-        let Some((agent, command)) = terminal
-            .effective_known_agent()
-            .and_then(|agent| Some((agent, crate::detect::new_conversation_command(agent)?)))
-        else {
-            return Err(encode_error(
-                id,
-                "unsupported_agent_kind",
-                "agent.new is not supported for this agent",
-            ));
-        };
-        match terminal.state {
-            crate::detect::AgentState::Idle => {}
-            crate::detect::AgentState::Working => {
-                return Err(encode_error(
-                    id,
-                    "agent_working",
-                    format!("agent {} is already working", params.target),
-                ))
-            }
-            crate::detect::AgentState::Blocked => {
-                return Err(encode_error(
-                    id,
-                    "agent_blocked",
-                    format!(
-                        "agent {} is blocked and requires interactive input",
-                        params.target
-                    ),
-                ))
-            }
-            crate::detect::AgentState::Unknown => return Err(agent_not_ready(id, &params.target)),
-        };
-        if terminal.managed_agent_launch_pending() {
-            return Err(agent_not_ready(id, &params.target));
-        }
-        let Some(runtime) = self.lookup_runtime_sender(resolved.ws_idx, resolved.pane_id) else {
-            return Err(agent_not_found(id, &params.target));
-        };
-        if !super::super::agents::runtime_hosts_agent(runtime, agent) {
-            return Err(encode_error(
-                id,
-                "agent_not_ready",
-                format!(
-                    "agent {} is no longer the pane foreground process",
-                    params.target
-                ),
-            ));
-        }
-        Ok(command)
-    }
-
     /// Runs every check that can reject a prompt without touching the pane.
     fn validate_agent_prompt(
         &self,
         id: String,
         params: &AgentPromptParams,
+        agent_new: bool,
     ) -> Result<ValidatedAgentPrompt, String> {
-        if params.text.is_empty() {
+        if !agent_new && params.text.is_empty() {
             return Err(encode_error(
                 id,
                 "empty_agent_prompt",
@@ -256,18 +183,56 @@ impl App {
         let Some(terminal) = self.state.terminals.get(&terminal_id) else {
             return Err(agent_not_found(id, &params.target));
         };
-        if terminal.state == crate::detect::AgentState::Blocked {
-            return Err(encode_error(
-                id,
-                "agent_blocked",
-                format!(
-                    "agent {} is blocked and requires interactive input",
-                    params.target
-                ),
-            ));
-        }
-        let Some(expected_agent) = terminal.effective_known_agent() else {
-            return Err(agent_not_ready(id, &params.target));
+        let (expected_agent, new_command) = if agent_new {
+            let Some((agent, command)) = terminal
+                .effective_known_agent()
+                .and_then(|agent| Some((agent, crate::detect::new_conversation_command(agent)?)))
+            else {
+                return Err(encode_error(
+                    id,
+                    "unsupported_agent_kind",
+                    "agent.new is not supported for this agent",
+                ));
+            };
+            match terminal.state {
+                crate::detect::AgentState::Idle => {}
+                crate::detect::AgentState::Working => {
+                    return Err(encode_error(
+                        id,
+                        "agent_working",
+                        format!("agent {} is already working", params.target),
+                    ))
+                }
+                crate::detect::AgentState::Blocked => {
+                    return Err(encode_error(
+                        id,
+                        "agent_blocked",
+                        format!(
+                            "agent {} is blocked and requires interactive input",
+                            params.target
+                        ),
+                    ))
+                }
+                crate::detect::AgentState::Unknown => {
+                    return Err(agent_not_ready(id, &params.target))
+                }
+            };
+            (agent, Some(command))
+        } else {
+            if terminal.state == crate::detect::AgentState::Blocked {
+                return Err(encode_error(
+                    id,
+                    "agent_blocked",
+                    format!(
+                        "agent {} is blocked and requires interactive input",
+                        params.target
+                    ),
+                ));
+            }
+            let Some(expected_agent) = terminal.effective_known_agent() else {
+                return Err(agent_not_ready(id, &params.target));
+            };
+            (expected_agent, None)
         };
         if terminal.managed_agent_launch_pending() {
             return Err(agent_not_ready(id, &params.target));
@@ -294,6 +259,7 @@ impl App {
             pane_id: resolved.pane_id,
             expected_agent,
             agent,
+            new_command,
         })
     }
 
@@ -315,6 +281,7 @@ impl App {
             pane_id,
             expected_agent,
             agent,
+            new_command: _,
         } = validated;
         let Some(runtime) = self.lookup_runtime_sender(ws_idx, pane_id) else {
             return Err(agent_not_found(id, &params.target));
@@ -537,6 +504,7 @@ struct ValidatedAgentPrompt {
     pane_id: crate::layout::PaneId,
     expected_agent: crate::detect::Agent,
     agent: crate::api::schema::AgentInfo,
+    new_command: Option<&'static str>,
 }
 
 fn agent_not_ready(id: String, target: &str) -> String {
