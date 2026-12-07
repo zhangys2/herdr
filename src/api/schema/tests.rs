@@ -205,6 +205,22 @@ fn generated_protocol_schema_artifact_is_current() {
         "generated API schema artifact is stale; run `HERDR_UPDATE_API_SCHEMA=1 just test-one generated_protocol_schema_artifact_is_current`"
     );
 }
+#[test]
+fn agent_info_last_state_change_at_round_trips_and_defaults() {
+    let timestamp = 1_731_234_567_890_u64;
+    let agent: AgentInfo = serde_json::from_value(serde_json::json!({"terminal_id":"term","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":false,"revision":0,"last_state_change_at":timestamp})).unwrap();
+    assert_eq!(agent.last_state_change_at, Some(timestamp));
+    assert_eq!(
+        serde_json::to_value(agent).unwrap()["last_state_change_at"],
+        timestamp
+    );
+    let legacy: AgentInfo = serde_json::from_value(serde_json::json!({"terminal_id":"term","agent_status":"idle","workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":false,"revision":0})).unwrap();
+    assert_eq!(legacy.last_state_change_at, None);
+    assert!(serde_json::to_value(legacy)
+        .unwrap()
+        .get("last_state_change_at")
+        .is_none());
+}
 
 #[test]
 fn request_round_trips_for_server_stop() {

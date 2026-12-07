@@ -249,6 +249,10 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_cwd: Option<String>,
     pub revision: u64,
+    /// The Unix epoch timestamp in milliseconds of the most recent agent state transition.
+    /// Omitted until the first state transition is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_state_change_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
