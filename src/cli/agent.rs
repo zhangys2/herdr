@@ -116,6 +116,7 @@ fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {
             id: "cli:agent:explain".into(),
             method: Method::AgentExplain(AgentTarget {
                 target: target.to_owned(),
+                metadata_only: false,
             }),
         })?;
         if response.get("error").is_some() {
@@ -581,6 +582,7 @@ fn agent_get_request(target: &str, request_id: &str) -> Request {
         id: request_id.into(),
         method: Method::AgentGet(AgentTarget {
             target: target.to_owned(),
+            metadata_only: true,
         }),
     }
 }

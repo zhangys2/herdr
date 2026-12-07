@@ -358,6 +358,21 @@ pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
     foreground_job_for_group(child_pid, process_group_id)
 }
 
+pub fn foreground_job_for_busy_children(child_pid: u32) -> Option<ForegroundJob> {
+    let process_group_id = foreground_process_group_id(child_pid).or_else(|| {
+        (process_detection_mode() == ProcessDetectionMode::ChildGroups)
+            .then(|| child_groups_foreground_process_group(child_pid))
+            .flatten()
+    })?;
+    let members = foreground_process_group_members(child_pid, process_group_id)?;
+    foreground_job_from_members_for_busy_children(
+        process_group_id,
+        members,
+        running_inside_wsl(),
+        process_argv,
+    )
+}
+
 fn foreground_job_for_group(child_pid: u32, process_group_id: u32) -> Option<ForegroundJob> {
     let members = foreground_process_group_members(child_pid, process_group_id)?;
     foreground_job_from_members(
@@ -377,10 +392,6 @@ fn foreground_job_from_members(
     let processes = members
         .into_iter()
         .map(|member| {
-            // Reading procfs cmdline enters access_remote_vm. On WSL, that read can
-            // block indefinitely while a multithreaded process is exiting. A state
-            // check alone has a race, so WSL uses the cheap comm-based identity when
-            // it already identifies a supported agent without inspecting cmdline.
             let argv =
                 process_allows_remote_memory_read(member.state, &member.comm, running_inside_wsl)
                     .then(|| read_argv(member.pid))
@@ -402,6 +413,20 @@ fn foreground_job_from_members(
     Some(ForegroundJob {
         process_group_id,
         processes,
+    })
+}
+fn foreground_job_from_members_for_busy_children(
+    process_group_id: u32,
+    members: Vec<ProcGroupMember>,
+    running_inside_wsl: bool,
+    mut read_argv: impl FnMut(u32) -> Option<Vec<String>>,
+) -> Option<ForegroundJob> {
+    foreground_job_from_members(process_group_id, members, running_inside_wsl, |pid| {
+        if running_inside_wsl {
+            None
+        } else {
+            read_argv(pid)
+        }
     })
 }
 
@@ -852,6 +877,12 @@ pub fn process_exists(pid: u32) -> bool {
     }
 }
 
+/// True while `pid` can still run. Unlike `process_exists`, an unreaped zombie
+/// or dead entry does not count.
+pub fn process_is_running(pid: u32) -> bool {
+    process_job_stat(pid).is_some_and(|stat| !matches!(stat.state, 'Z' | 'X' | 'x'))
+}
+
 pub fn write_clipboard(bytes: &[u8]) -> bool {
     let deadline = std::time::Instant::now() + clipboard::TIMEOUT;
     for command in clipboard_commands() {
@@ -1177,6 +1208,28 @@ mod tests {
     fn env_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    #[test]
+    fn process_is_running_excludes_zombies_but_process_exists_does_not() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("child");
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while process_is_running(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let zombie = process_job_stat(pid).is_some_and(|stat| stat.state == 'Z');
+        let exists = process_exists(pid);
+        let running = process_is_running(pid);
+        let _ = child.wait();
+        assert!(zombie, "test must observe an unreaped zombie");
+        assert!(exists, "process_exists keeps reporting unreaped entries");
+        assert!(!running);
+        assert!(process_is_running(std::process::id()));
+        assert!(!process_is_running(0));
     }
 
     #[test]
@@ -1641,17 +1694,45 @@ mod tests {
     }
 
     #[test]
-    fn foreground_job_on_wsl_skips_known_agents_but_reads_wrappers() {
+    fn foreground_job_on_wsl_identifies_pure_node_cursor_wrapper() {
         let argv_reads = RefCell::new(Vec::new());
         let job = foreground_job_from_members(
             200,
+            vec![ProcGroupMember {
+                pid: 201,
+                comm: "node".to_string(),
+                state: 'S',
+            }],
+            true,
+            |pid| {
+                argv_reads.borrow_mut().push(pid);
+                Some(vec![
+                    "/tmp/cursor-agent/versions/1/node.exe".to_string(),
+                    "/tmp/cursor-agent/versions/1/index.js".to_string(),
+                ])
+            },
+        )
+        .unwrap();
+
+        assert_eq!(argv_reads.into_inner(), vec![201]);
+        assert_eq!(
+            crate::detect::identify_agent_process_in_job(&job).map(|(agent, _, _)| agent),
+            Some(crate::detect::Agent::Cursor)
+        );
+    }
+
+    #[test]
+    fn busy_children_wsl_path_skips_helper_cmdline_with_known_agent() {
+        let argv_reads = std::cell::RefCell::new(Vec::new());
+        let job = super::foreground_job_from_members_for_busy_children(
+            200,
             vec![
-                ProcGroupMember {
+                super::ProcGroupMember {
                     pid: 200,
                     comm: "codex".to_string(),
                     state: 'S',
                 },
-                ProcGroupMember {
+                super::ProcGroupMember {
                     pid: 201,
                     comm: "node".to_string(),
                     state: 'S',
@@ -1660,15 +1741,16 @@ mod tests {
             true,
             |pid| {
                 argv_reads.borrow_mut().push(pid);
-                Some(vec![format!("process-{pid}")])
+                Some(vec!["codex".to_string()])
             },
         )
         .unwrap();
 
-        assert_eq!(argv_reads.into_inner(), vec![201]);
-        assert_eq!(job.processes[0].name, "codex");
-        assert_eq!(job.processes[0].argv, None);
-        assert_eq!(job.processes[1].argv, Some(vec!["process-201".to_string()]));
+        assert!(argv_reads.into_inner().is_empty());
+        assert_eq!(
+            crate::detect::identify_agent_process_in_job(&job).map(|(agent, _, _)| agent),
+            Some(crate::detect::Agent::Codex)
+        );
     }
 
     #[test]

@@ -64,12 +64,18 @@ impl App {
     pub(super) fn agent_info_for_target(
         &self,
         target: &str,
+        include_busy_children: bool,
     ) -> Result<crate::api::schema::AgentInfo, TerminalTargetError> {
         let resolved = self.resolve_agent_target(target)?;
-        self.agent_info(resolved.ws_idx, resolved.pane_id)
+        let mut agent = self
+            .agent_info(resolved.ws_idx, resolved.pane_id)
             .ok_or_else(|| TerminalTargetError::NotFound {
                 target: target.to_string(),
-            })
+            })?;
+        if include_busy_children {
+            agent.busy_children = self.agent_busy_children(resolved.ws_idx, resolved.pane_id);
+        }
+        Ok(agent)
     }
 
     pub(super) fn focus_agent_target(
@@ -402,6 +408,7 @@ impl App {
             completion_seq: terminal.last_agent_completion_seq,
             cwd: pane.cwd,
             foreground_cwd: pane.foreground_cwd,
+            busy_children: None,
             revision: pane.revision,
             last_state_change_at: terminal.last_agent_state_change_at,
         })

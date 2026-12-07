@@ -380,6 +380,17 @@ pub fn foreground_job(child_pid: u32) -> Option<crate::platform::ForegroundJob> 
     crate::platform::foreground_job(child_pid)
 }
 
+/// Get a foreground job for counting children without risky WSL cmdline reads.
+#[cfg(target_os = "linux")]
+pub fn foreground_job_for_busy_children(child_pid: u32) -> Option<crate::platform::ForegroundJob> {
+    crate::platform::foreground_job_for_busy_children(child_pid)
+}
+
+/// Get a foreground job for counting children without risky WSL cmdline reads.
+#[cfg(not(target_os = "linux"))]
+pub fn foreground_job_for_busy_children(child_pid: u32) -> Option<crate::platform::ForegroundJob> {
+    foreground_job(child_pid)
+}
 /// Get the foreground process group leader as a one-process job.
 /// This is cheaper than collecting every process in the foreground job.
 pub fn foreground_group_leader_job(

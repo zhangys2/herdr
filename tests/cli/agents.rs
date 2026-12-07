@@ -60,7 +60,7 @@ fn write_delayed_shell_and_fake_pi(
 }
 
 #[test]
-fn agent_start_waits_for_a_new_pane_shell_to_finish_initializing() {
+fn busy_children_is_get_only_after_agent_start_waits_for_shell_initialization() {
     let base = unique_test_dir();
     let config_home = base.join("config");
     let runtime_dir = base.join("runtime");
@@ -123,6 +123,15 @@ fn agent_start_waits_for_a_new_pane_shell_to_finish_initializing() {
     assert_eq!(started["result"]["agent"]["terminal_id"], terminal_id);
     assert_eq!(started["result"]["agent"]["pane_id"], pane_id);
     assert_eq!(started["result"]["agent"]["interactive_ready"], true);
+    assert!(
+        started["result"]["agent"].get("busy_children").is_none(),
+        "agent.start must omit busy_children: {started}"
+    );
+    let fetched = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+    assert!(
+        fetched["result"]["agent"]["busy_children"].is_number(),
+        "agent.get should include busy_children for an identified agent: {fetched}"
+    );
     assert_eq!(
         fs::read_to_string(&invocations).unwrap(),
         "--no-context-files\n--no-skills\n--no-extensions\n"

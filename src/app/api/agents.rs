@@ -44,7 +44,7 @@ impl App {
 
     pub(super) fn handle_agent_get(&mut self, id: String, target: AgentTarget) -> String {
         self.reconcile_managed_agent_target(&target.target);
-        let agent = match self.agent_info_for_target(&target.target) {
+        let agent = match self.agent_info_for_target(&target.target, !target.metadata_only) {
             Ok(agent) => agent,
             Err(err) => return encode_error_body(id, self.agent_target_error_body(err)),
         };
@@ -552,6 +552,7 @@ mod tests {
             "req:before".into(),
             AgentTarget {
                 target: "reviewer".into(),
+                metadata_only: false,
             },
         );
         assert!(
@@ -587,6 +588,7 @@ mod tests {
             "req:after".into(),
             AgentTarget {
                 target: "reviewer".into(),
+                metadata_only: false,
             },
         );
         assert!(
@@ -1013,6 +1015,7 @@ mod tests {
             "req".into(),
             AgentTarget {
                 target: app.public_pane_id(0, pane_id).unwrap(),
+                metadata_only: false,
             },
         );
 

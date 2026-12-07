@@ -153,6 +153,37 @@ fn agent_start_and_prompt_requests_round_trip() {
 }
 
 #[test]
+fn agent_info_busy_children_is_optional_on_the_wire() {
+    let agent = |extra: serde_json::Value| -> AgentInfo {
+        let mut value = serde_json::json!({
+            "terminal_id": "term",
+            "agent_status": "idle",
+            "workspace_id": "w1",
+            "tab_id": "w1:t1",
+            "pane_id": "w1:p1",
+            "focused": false,
+            "revision": 0
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    };
+
+    let legacy = agent(serde_json::json!({}));
+    assert_eq!(legacy.busy_children, None);
+    assert!(serde_json::to_value(&legacy)
+        .unwrap()
+        .get("busy_children")
+        .is_none());
+
+    let counted = agent(serde_json::json!({"busy_children": 2}));
+    assert_eq!(counted.busy_children, Some(2));
+    assert_eq!(serde_json::to_value(&counted).unwrap()["busy_children"], 2);
+}
+
+#[test]
 fn bundled_protocol_schema_refs_resolve_inside_bundle() {
     fn assert_no_standalone_refs(value: &serde_json::Value) {
         match value {
@@ -280,6 +311,7 @@ fn request_round_trips_for_agent_explain() {
         id: "req_agent_explain".into(),
         method: Method::AgentExplain(AgentTarget {
             target: "agent-1".into(),
+            metadata_only: false,
         }),
     };
 
