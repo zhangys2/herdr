@@ -238,6 +238,7 @@ fn default_region() -> String {
 }
 
 const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
+    ("vibe", include_str!("manifests/vibe.toml")),
     ("amp", include_str!("manifests/amp.toml")),
     ("agy", include_str!("manifests/antigravity.toml")),
     ("claude", include_str!("manifests/claude.toml")),

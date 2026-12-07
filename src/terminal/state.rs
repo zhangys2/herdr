@@ -879,6 +879,26 @@ impl TerminalState {
         let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
         let previous_session = self.current_session_identity_for_persistence();
         self.reconcile_agent_name_owner(&agent_label, session_ref.as_ref());
+        if let Some(incoming) = session_ref.as_ref().filter(|_| {
+            Self::session_report_allows_session_replacement(&source, &agent_label, None)
+        }) {
+            self.forget_stale_full_lifecycle_hook_session(&source, &agent_label, incoming);
+            let replaced = self
+                .hook_authority
+                .as_ref()
+                .filter(|authority| {
+                    authority.source == source && authority.agent_label == agent_label
+                })
+                .and_then(|authority| authority.session_ref.clone())
+                .filter(|previous| previous != incoming);
+            if let Some(replaced) = replaced {
+                self.remember_stale_full_lifecycle_hook_session(
+                    source.clone(),
+                    agent_label.clone(),
+                    replaced,
+                );
+            }
+        }
         if foreground_takeover_allowed {
             self.suppress_current_full_lifecycle_hook_authority(
                 FullLifecycleHookSuppressionReason::HookClear,
@@ -1098,8 +1118,17 @@ impl TerminalState {
             }
         }
 
-        if process_present
-            && session_anchored
+        // Vibe reports every session id from inside the agent, so a newer report for
+        // another session is /clear, /resume or /branch rather than cross-talk.
+        let session_rotation = session_ref.is_some()
+            && seq.is_some()
+            && Self::session_report_allows_session_replacement(source, agent_label, None);
+        let session_reported_vibe =
+            Self::is_session_reported_vibe_authority(source, agent_label, session_ref.as_ref())
+                && self.detected_agent.is_none()
+                && self.recent_agent_process_exit.is_none()
+                && seq.is_some();
+        if (process_present && (session_anchored || session_rotation) || session_reported_vibe)
             && !self
                 .suppressed_full_lifecycle_hook_reports
                 .contains_key(source)
@@ -1221,6 +1250,9 @@ impl TerminalState {
             return false;
         }
         if authority.source != source || authority.agent_label != agent_label {
+            return false;
+        }
+        if Self::session_report_allows_session_replacement(source, agent_label, None) {
             return false;
         }
         authority
@@ -1517,6 +1549,7 @@ impl TerminalState {
                     Some("startup" | "clear" | "resume" | "compact" | "branch")
                 )
                 | ("herdr:antigravity_cli", "agy", None)
+                | ("mistral-vibe", "vibe", None)
         )
     }
 
@@ -2144,11 +2177,39 @@ impl TerminalState {
         }
     }
 
+    /// Vibe's bundled Herdr plugin reports state and `session_end` release from
+    /// inside the agent, so its session-bearing reports are accepted before the
+    /// process probe has identified the pane's foreground job. Without a probe
+    /// match Herdr cannot observe a process exit: the identity ends on the plugin's
+    /// release, a different detected agent, or a recorded process exit. A Vibe
+    /// killed without its release leaves the identity until the probe sees
+    /// another agent; prompt-style API calls re-check the live foreground job.
+    fn is_session_reported_vibe_authority(
+        source: &str,
+        agent_label: &str,
+        session_ref: Option<&crate::agent_resume::AgentSessionRef>,
+    ) -> bool {
+        crate::detect::full_lifecycle_hook_authority(source, agent_label)
+            && crate::detect::parse_agent_label(agent_label) == Some(Agent::Vibe)
+            && session_ref.is_some()
+    }
+
     fn hook_authority_is_effective(&self, authority: &HookAuthority) -> bool {
-        !crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label)
-            || crate::detect::parse_agent_label(&authority.agent_label).is_none_or(|agent| {
-                self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
-            })
+        if !crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label)
+        {
+            return !crate::detect::full_lifecycle_hook_source(&authority.source);
+        }
+        let Some(agent) = crate::detect::parse_agent_label(&authority.agent_label) else {
+            return true;
+        };
+        let detected_agent_matches = self.detected_agent == Some(agent);
+        let session_reported_vibe = Self::is_session_reported_vibe_authority(
+            &authority.source,
+            &authority.agent_label,
+            authority.session_ref.as_ref(),
+        ) && self.detected_agent.is_none();
+        self.recent_agent_process_exit.is_none()
+            && (detected_agent_matches || session_reported_vibe)
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {
@@ -4515,6 +4576,79 @@ mod tests {
         assert_eq!(terminal.fallback_state, AgentState::Idle);
         assert_eq!(terminal.state, AgentState::Working);
         assert!(change.effective_state_change.is_none());
+    }
+
+    #[test]
+    fn session_reported_vibe_authority_ends_with_other_agents_and_process_exit() {
+        let session = crate::agent_resume::AgentSessionRef::id("vibe-session").unwrap();
+        let report = |terminal: &mut TerminalState, seq| {
+            terminal.set_hook_authority_with_session_ref(
+                "mistral-vibe".into(),
+                "vibe".into(),
+                AgentState::Working,
+                None,
+                Some(session.clone()),
+                Some(seq),
+            )
+        };
+
+        let mut terminal = test_terminal();
+        assert!(report(&mut terminal, 1).is_some());
+        assert_eq!(terminal.effective_agent_label(), Some("vibe"));
+        assert_eq!(terminal.state, AgentState::Working);
+
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        assert_eq!(terminal.effective_agent_label(), Some("claude"));
+        assert!(!terminal.full_lifecycle_hook_authority_active());
+
+        let mut terminal = test_terminal();
+        assert!(report(&mut terminal, 1).is_some());
+        terminal.recent_agent_process_exit = Some(RecentAgentProcessExit {
+            agent: Agent::Vibe,
+            observed_at: Instant::now(),
+        });
+        assert!(!terminal.full_lifecycle_hook_authority_active());
+        assert_eq!(terminal.effective_agent_label(), None);
+    }
+
+    #[test]
+    fn session_reported_vibe_authority_follows_newer_sessions_only() {
+        let session_a = crate::agent_resume::AgentSessionRef::id("vibe-session-a").unwrap();
+        let session_b = crate::agent_resume::AgentSessionRef::id("vibe-session-b").unwrap();
+        let mut terminal = test_terminal();
+        let mut report = |session: &crate::agent_resume::AgentSessionRef, state, seq| {
+            terminal.set_hook_authority_with_session_ref(
+                "mistral-vibe".into(),
+                "vibe".into(),
+                state,
+                None,
+                Some(session.clone()),
+                Some(seq),
+            )
+        };
+        assert!(report(&session_a, AgentState::Idle, 1).is_some());
+        assert!(report(&session_b, AgentState::Working, 2).is_some());
+        assert!(report(&session_a, AgentState::Idle, 3).is_none());
+        assert!(report(&session_b, AgentState::Blocked, 4).is_some());
+
+        assert!(terminal.session_ref_is_current(&session_b));
+        assert!(!terminal.session_ref_is_current(&session_a));
+        assert_eq!(terminal.state, AgentState::Blocked);
+    }
+
+    #[test]
+    fn known_full_lifecycle_source_with_another_agent_label_is_not_effective() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        terminal.set_hook_authority(
+            "herdr:pi".into(),
+            "claude".into(),
+            AgentState::Working,
+            None,
+            None,
+        );
+        assert!(!terminal.full_lifecycle_hook_authority_active());
+        assert_eq!(terminal.state, AgentState::Idle);
     }
 
     #[test]
