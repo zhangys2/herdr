@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
+    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams,
+    AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
     PaneProcessInfoParams, PaneTarget, Request,
 };
 
@@ -50,6 +50,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Err(ParseError::Io(error)) => return Err(error),
     };
     match operation {
+        Operation::New(params) => agent_new(params),
         Operation::List => agent_list(),
         Operation::Get(params) => agent_get(params),
         Operation::Focus(params) => agent_focus(params),
@@ -597,6 +598,19 @@ fn agent_prompt(params: AgentPromptParams) -> std::io::Result<i32> {
         id: "cli:agent:prompt".into(),
         method: Method::AgentPrompt(params),
     })?;
+    super::print_response(&response)
+}
+fn agent_new(params: AgentNewParams) -> std::io::Result<i32> {
+    let response = match super::send_request(&Request {
+        id: "cli:agent:new".into(),
+        method: Method::AgentNew(params),
+    }) {
+        Ok(response) => response,
+        Err(error) => {
+            eprintln!("agent.new outcome is unknown; no resubmission or selector-based diagnostic read was attempted");
+            return Err(error);
+        }
+    };
     super::print_response(&response)
 }
 

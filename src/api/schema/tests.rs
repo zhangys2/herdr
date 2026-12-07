@@ -153,6 +153,23 @@ fn agent_start_and_prompt_requests_round_trip() {
 }
 
 #[test]
+fn agent_new_request_round_trips_as_a_json_api_method() {
+    let request = Request {
+        id: "new".into(),
+        method: Method::AgentNew(AgentNewParams {
+            target: "reviewer".into(),
+            timeout_ms: Some(12_000),
+            dispatch_context: None,
+        }),
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "agent.new");
+    assert_eq!(json["params"]["target"], "reviewer");
+    assert_eq!(json["params"]["timeout_ms"], 12_000);
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), request);
+}
+
+#[test]
 fn bundled_protocol_schema_refs_resolve_inside_bundle() {
     fn assert_no_standalone_refs(value: &serde_json::Value) {
         match value {

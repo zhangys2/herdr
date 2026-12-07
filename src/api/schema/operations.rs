@@ -179,6 +179,7 @@ mod tests {
             "agent.focus",
             "agent.start",
             "agent.prompt",
+            "agent.new",
             "agent.send_keys",
             "pane.split",
             "pane.swap",
