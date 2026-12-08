@@ -19,6 +19,7 @@ fn params(args: &[&str]) -> serde_json::Value {
         Operation::Rename(params) => Method::AgentRename(params),
         Operation::Wait(params) => Method::AgentWait(params),
         Operation::Prompt(params) => Method::AgentPrompt(params),
+        Operation::New(params) => Method::AgentNew(params),
         Operation::Start(params) => Method::AgentStart(params),
         _ => panic!("expected API params"),
     };
@@ -231,4 +232,19 @@ fn agent_projection_clap_relations_and_help_before_transport() {
             leaf.get_name()
         );
     }
+}
+
+#[test]
+fn agent_new_maps_target_and_timeout_to_the_api_method() {
+    assert_eq!(
+        params(&["new", "reviewer", "--timeout=12000"]),
+        serde_json::json!({"target":"reviewer", "timeout_ms":12000})
+    );
+    let mut command = crate::cli::agent::command().bin_name("herdr agent");
+    let new = command.find_subcommand_mut("new").unwrap();
+    assert!(new
+        .render_usage()
+        .to_string()
+        .contains("herdr agent new <TARGET>"));
+    assert!(new.render_help().to_string().contains("--timeout"));
 }

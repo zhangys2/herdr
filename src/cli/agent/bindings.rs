@@ -1,12 +1,13 @@
 use clap::{ArgGroup, ArgMatches, Command};
 
 use crate::api::schema::agents::{
-    AgentPromptProjection, AgentPromptWaitProjection, AgentReadProjection, AgentRenameProjection,
-    AgentSendKeysProjection, AgentStartProjection, AgentWaitProjection,
+    AgentNewProjection, AgentPromptProjection, AgentPromptWaitProjection, AgentReadProjection,
+    AgentRenameProjection, AgentSendKeysProjection, AgentStartProjection, AgentWaitProjection,
 };
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
+    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams,
+    AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource,
+    READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
@@ -237,6 +238,7 @@ pub(crate) enum Operation {
     Start(AgentStartParams),
     Attach(Attach),
     Explain(Explain),
+    New(AgentNewParams),
 }
 
 fn leaf(name: &'static str, arguments: Vec<clap::Arg>, about: &'static str) -> Command {
@@ -248,6 +250,18 @@ pub(crate) fn command() -> Command {
         .about("Control and inspect agent panes")
         .subcommand_required(true)
         .subcommand(leaf("list", Vec::new(), "List agents"))
+        .subcommand(
+            leaf(
+                "new",
+                AgentNewProjection::arguments(),
+                "Start a fresh conversation in an agent",
+            )
+            .override_usage("herdr agent new <TARGET> [OPTIONS]")
+            .after_help(
+                "Submits the agent's new-conversation command as a prompt (Mistral Vibe: /clear). \
+                 Only settled agents that support it are accepted.",
+            ),
+        )
         .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
         .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
@@ -278,6 +292,7 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         return Err(ParseError::Usage("missing agent command".into()));
     };
     Ok(match name {
+        "new" => Operation::New(AgentNewProjection::from_matches(matches)?),
         "list" => Operation::List,
         "get" => Operation::Get(TargetProjection::from_matches(matches)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
