@@ -113,7 +113,7 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         "  server_binary_stale: {}",
         server_binary_stale_label(&server)
     );
-    if server_binary_stale_bool(&server) == Some(true) {
+    if server_binary_stale_bool(&server, super::target::is_remote()) == Some(true) {
         println!("  upgrade without losing panes: herdr server live-handoff --import-exe <path>");
     }
 
@@ -237,7 +237,7 @@ fn restart_needed_label(server: &ServerRuntimeStatus) -> &'static str {
 }
 
 fn server_binary_stale_label(server: &ServerRuntimeStatus) -> &'static str {
-    match server_binary_stale_bool(server) {
+    match server_binary_stale_bool(server, super::target::is_remote()) {
         Some(true) => "yes",
         Some(false) => "no",
         None => "unknown",
@@ -346,7 +346,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             socket: api::socket_path().display().to_string(),
             session: crate::session::active_name(),
             restart_needed: restart_needed_bool(server),
-            server_binary_stale: server_binary_stale_bool(server),
+            server_binary_stale: server_binary_stale_bool(server, super::target::is_remote()),
         },
         ServerRuntimeStatus::NotRunning => ServerStatusJson {
             status: "not_running",
@@ -374,7 +374,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
 fn update_status_json(server: &ServerRuntimeStatus) -> UpdateStatusJson {
     UpdateStatusJson {
         restart_needed: restart_needed_bool(server),
-        server_binary_stale: server_binary_stale_bool(server),
+        server_binary_stale: server_binary_stale_bool(server, super::target::is_remote()),
     }
 }
 
@@ -390,13 +390,16 @@ fn restart_needed_bool(server: &ServerRuntimeStatus) -> Option<bool> {
     }
 }
 
-fn server_binary_stale_bool(server: &ServerRuntimeStatus) -> Option<bool> {
+fn server_binary_stale_bool(server: &ServerRuntimeStatus, remote: bool) -> Option<bool> {
     match server {
         ServerRuntimeStatus::Running {
             version, build_id, ..
         } => {
             if version.as_deref() != Some(crate::build_info::version().as_str()) {
                 return Some(true);
+            }
+            if remote {
+                return None;
             }
             match (
                 build_id.as_deref(),
@@ -468,7 +471,7 @@ mod tests {
         );
 
         assert_eq!(restart_needed_bool(&server), Some(false));
-        assert_eq!(server_binary_stale_bool(&server), Some(true));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(true));
     }
 
     #[test]
@@ -478,7 +481,7 @@ mod tests {
             Some("different-build".to_string()),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
-        assert_eq!(server_binary_stale_bool(&server), Some(true));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(true));
     }
 
     #[test]
@@ -488,7 +491,7 @@ mod tests {
             crate::build_info::binary_digest(),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
-        assert_eq!(server_binary_stale_bool(&server), Some(false));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(false));
     }
 
     #[test]
@@ -498,7 +501,7 @@ mod tests {
             None,
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
-        assert_eq!(server_binary_stale_bool(&server), None);
+        assert_eq!(server_binary_stale_bool(&server, false), None);
     }
 
     #[test]
@@ -508,7 +511,17 @@ mod tests {
             Some("old-build".to_string()),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
-        assert_eq!(server_binary_stale_bool(&server), Some(true));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(true));
+    }
+
+    #[test]
+    fn server_binary_stale_remote_same_version_is_unknown() {
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert_eq!(server_binary_stale_bool(&server, true), None);
     }
 
     #[test]
@@ -520,6 +533,6 @@ mod tests {
         );
 
         assert_eq!(restart_needed_bool(&server), Some(true));
-        assert_eq!(server_binary_stale_bool(&server), Some(false));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(false));
     }
 }

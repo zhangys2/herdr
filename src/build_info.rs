@@ -19,6 +19,9 @@ pub fn binary_digest() -> Option<String> {
     use sha2::Digest;
     BINARY_DIGEST
         .get_or_init(|| {
+            #[cfg(target_os = "linux")]
+            let path = std::path::PathBuf::from("/proc/self/exe");
+            #[cfg(not(target_os = "linux"))]
             let path = std::env::current_exe().ok()?;
             let mut file = std::fs::File::open(&path).ok()?;
             let mut hasher = sha2::Sha256::new();
