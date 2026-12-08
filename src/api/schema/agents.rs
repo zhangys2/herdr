@@ -39,6 +39,9 @@ cli_params! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
             .help("Fail after this many milliseconds")),
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        pub wait_children: bool => Field::new(false).input(bindings::wait_children()
+            .help("Wait for active child processes after idle or done; blocked still returns immediately")),
     }
 }
 

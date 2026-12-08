@@ -1692,6 +1692,9 @@
                 "$ref": "#/schemas/request/$defs/AgentStatus"
               },
               "type": "array"
+            },
+            "wait_children": {
+              "type": "boolean"
             }
           },
           "required": [
