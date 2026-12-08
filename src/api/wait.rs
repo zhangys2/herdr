@@ -129,6 +129,8 @@ pub(super) fn wait_for_output(
     }
 }
 
+const CHILD_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(super) fn wait_for_agent(
     request_id: String,
     params: crate::api::schema::AgentWaitParams,
@@ -138,7 +140,7 @@ pub(super) fn wait_for_agent(
     running: &Arc<AtomicBool>,
 ) -> std::io::Result<Option<String>> {
     let last_event_sequence = event_hub.current_sequence();
-    let initial = match agent_get(&request_id, &params.target, api_tx) {
+    let initial = match agent_get(&request_id, &params.target, api_tx, params.wait_children) {
         Ok(agent) => agent,
         Err(response) => {
             return serde_json::to_string(&response)
@@ -386,6 +388,7 @@ fn wait_for_resolved_agent(
     let expected_agent = wait.initial.agent.clone();
     let pane_id = wait.initial.pane_id.clone();
     let mut last_event_sequence = wait.last_event_sequence;
+    let mut last_child_probe = std::time::Instant::now();
 
     loop {
         if should_stop_connection(stream, running)? {
@@ -471,8 +474,14 @@ fn wait_for_resolved_agent(
             }
         }
 
+        // A child process exiting raises no pane event, so poll for it.
+        if wait.wait_children && last_child_probe.elapsed() >= CHILD_PROBE_INTERVAL {
+            should_probe = true;
+        }
+
         if should_probe {
-            let current = match agent_get(&request_id, &wait.target, api_tx) {
+            last_child_probe = std::time::Instant::now();
+            let current = match agent_get(&request_id, &wait.target, api_tx, wait.wait_children) {
                 Ok(agent) => agent,
                 Err(response) => {
                     return agent_wait_probe_error(response)
@@ -508,7 +517,7 @@ fn wait_for_resolved_agent(
         }
 
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-            let current = match agent_get(&request_id, &wait.target, api_tx) {
+            let current = match agent_get(&request_id, &wait.target, api_tx, wait.wait_children) {
                 Ok(agent) => agent,
                 Err(response) => {
                     return agent_wait_probe_error(response)
@@ -608,13 +617,15 @@ fn agent_get(
     request_id: &str,
     target: &str,
     api_tx: &ApiRequestSender,
+    with_children: bool,
 ) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
     let response = dispatch_to_app_with_timeout(
         Request {
             id: format!("{request_id}:agent"),
             method: Method::AgentGet(crate::api::schema::AgentTarget {
                 target: target.to_string(),
-                metadata_only: true,
+                // Child counts are only filled in for a full lookup.
+                metadata_only: !with_children,
             }),
         },
         api_tx,
@@ -934,5 +945,22 @@ mod tests {
             None,
             true
         ));
+    }
+
+    #[test]
+    fn agent_wait_asks_for_child_counts_only_when_waiting_on_children() {
+        for (with_children, metadata_only) in [(true, false), (false, true)] {
+            let (api_tx, mut api_rx) = tokio::sync::mpsc::unbounded_channel();
+            let app = std::thread::spawn(move || {
+                let message: crate::api::ApiRequestMessage = api_rx.blocking_recv().unwrap();
+                let Method::AgentGet(target) = message.request.method else {
+                    panic!("expected agent.get");
+                };
+                message.respond_to.send(String::new()).unwrap();
+                target.metadata_only
+            });
+            let _ = agent_get("wait", "agent", &api_tx, with_children);
+            assert_eq!(app.join().unwrap(), metadata_only);
+        }
     }
 }
