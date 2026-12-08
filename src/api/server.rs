@@ -562,6 +562,7 @@ fn handle_request(
             result: ResponseResult::Pong {
                 version: crate::build_info::version(),
                 protocol: crate::protocol::PROTOCOL_VERSION,
+                binary_digest: crate::build_info::binary_digest(),
                 capabilities,
             },
         })

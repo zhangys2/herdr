@@ -110,9 +110,11 @@ impl ApiClient {
             ResponseResult::Pong {
                 version,
                 protocol,
+                binary_digest,
                 capabilities,
             } => Ok(crate::api::RuntimeStatus {
                 version: Some(version),
+                binary_digest,
                 protocol: Some(protocol),
                 capabilities,
             }),

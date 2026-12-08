@@ -73,6 +73,7 @@ fn parse_status_scope_args(
 enum ServerRuntimeStatus {
     Running {
         version: Option<String>,
+        binary_digest: Option<String>,
         protocol: Option<u32>,
         capabilities: Option<crate::api::schema::ServerCapabilities>,
     },
@@ -112,6 +113,9 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         "  server_binary_stale: {}",
         server_binary_stale_label(&server)
     );
+    if let Some(hint) = live_handoff_hint(&server) {
+        println!("{hint}");
+    }
 
     Ok(0)
 }
@@ -150,6 +154,7 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
     match server {
         ServerRuntimeStatus::Running {
             version,
+            binary_digest: _,
             protocol,
             capabilities,
         } => {
@@ -177,6 +182,7 @@ fn read_server_runtime_status() -> std::io::Result<ServerRuntimeStatus> {
     match super::target::server_status(&super::target::api_client()?) {
         Ok(status) => Ok(ServerRuntimeStatus::Running {
             version: status.version,
+            binary_digest: status.binary_digest,
             protocol: status.protocol,
             capabilities: status.capabilities,
         }),
@@ -231,7 +237,7 @@ fn restart_needed_label(server: &ServerRuntimeStatus) -> &'static str {
 }
 
 fn server_binary_stale_label(server: &ServerRuntimeStatus) -> &'static str {
-    match server_binary_stale_bool(server) {
+    match server_binary_stale_bool(server, super::target::is_remote()) {
         Some(true) => "yes",
         Some(false) => "no",
         None => "unknown",
@@ -263,6 +269,7 @@ struct ServerStatusJson {
     status: &'static str,
     running: bool,
     version: Option<String>,
+    binary_digest: Option<String>,
     protocol: Option<u32>,
     capabilities: Option<ServerCapabilitiesJson>,
     compatible: Option<bool>,
@@ -311,12 +318,14 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
     let mut status = match server {
         ServerRuntimeStatus::Running {
             version,
+            binary_digest,
             protocol,
             capabilities,
         } => ServerStatusJson {
             status: "running",
             running: true,
             version: version.clone(),
+            binary_digest: binary_digest.clone(),
             protocol: *protocol,
             capabilities: capabilities
                 .as_ref()
@@ -337,12 +346,13 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             socket: api::socket_path().display().to_string(),
             session: crate::session::active_name(),
             restart_needed: restart_needed_bool(server),
-            server_binary_stale: server_binary_stale_bool(server),
+            server_binary_stale: server_binary_stale_bool(server, super::target::is_remote()),
         },
         ServerRuntimeStatus::NotRunning => ServerStatusJson {
             status: "not_running",
             running: false,
             version: None,
+            binary_digest: None,
             protocol: None,
             capabilities: None,
             compatible: None,
@@ -364,7 +374,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
 fn update_status_json(server: &ServerRuntimeStatus) -> UpdateStatusJson {
     UpdateStatusJson {
         restart_needed: restart_needed_bool(server),
-        server_binary_stale: server_binary_stale_bool(server),
+        server_binary_stale: server_binary_stale_bool(server, super::target::is_remote()),
     }
 }
 
@@ -380,13 +390,56 @@ fn restart_needed_bool(server: &ServerRuntimeStatus) -> Option<bool> {
     }
 }
 
-fn server_binary_stale_bool(server: &ServerRuntimeStatus) -> Option<bool> {
+fn server_binary_stale_bool(server: &ServerRuntimeStatus, remote: bool) -> Option<bool> {
     match server {
-        ServerRuntimeStatus::Running { version, .. } => version
-            .as_deref()
-            .map(|version| version != crate::build_info::version()),
+        ServerRuntimeStatus::Running {
+            version,
+            binary_digest,
+            ..
+        } => {
+            let version = version.as_deref()?;
+            if version != crate::build_info::version() {
+                return Some(true);
+            }
+            if remote {
+                return None;
+            }
+            match (
+                binary_digest.as_deref(),
+                crate::build_info::binary_digest().as_deref(),
+            ) {
+                (Some(server_build), Some(client_build)) => Some(server_build != client_build),
+                _ => None,
+            }
+        }
         ServerRuntimeStatus::NotRunning => Some(false),
     }
+}
+
+#[cfg(unix)]
+fn live_handoff_hint(server: &ServerRuntimeStatus) -> Option<String> {
+    if super::target::is_remote() {
+        return None;
+    }
+    let capabilities = match server {
+        ServerRuntimeStatus::Running { capabilities, .. } => capabilities.as_ref()?,
+        _ => return None,
+    };
+    if !capabilities.live_handoff {
+        return None;
+    }
+    if server_binary_stale_bool(server, false) != Some(true) {
+        return None;
+    }
+    Some(format!(
+        "  hand off to this binary: herdr server live-handoff --import-exe {}",
+        current_exe_label()
+    ))
+}
+
+#[cfg(not(unix))]
+fn live_handoff_hint(_server: &ServerRuntimeStatus) -> Option<String> {
+    None
 }
 
 fn print_json(value: &impl Serialize) -> std::io::Result<()> {
@@ -413,10 +466,12 @@ mod tests {
 
     fn running_server(
         version: Option<&str>,
+        binary_digest: Option<String>,
         endpoint_generation: Option<u32>,
     ) -> ServerRuntimeStatus {
         ServerRuntimeStatus::Running {
             version: version.map(str::to_owned),
+            binary_digest,
             protocol: Some(crate::protocol::PROTOCOL_VERSION),
             capabilities: Some(crate::api::schema::ServerCapabilities {
                 live_handoff: true,
@@ -431,7 +486,7 @@ mod tests {
 
     #[test]
     fn status_exposes_ssh_agent_registration() {
-        let server = running_server(Some("test"), None);
+        let server = running_server(Some("test"), Some("test-build".to_string()), None);
         let value = serde_json::to_value(server_status_json(&server)).unwrap();
         assert_eq!(value["capabilities"]["ssh_agent_registration"], false);
     }
@@ -440,18 +495,108 @@ mod tests {
     fn stale_compatible_server_does_not_require_restart() {
         let server = running_server(
             Some("0.0.0-old"),
+            Some("old-build".to_string()),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
 
         assert_eq!(restart_needed_bool(&server), Some(false));
-        assert_eq!(server_binary_stale_bool(&server), Some(true));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(true));
+    }
+
+    #[test]
+    fn server_binary_stale_same_version_different_build() {
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            Some("different-build".to_string()),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert_eq!(server_binary_stale_bool(&server, false), Some(true));
+    }
+
+    #[test]
+    fn server_binary_stale_same_build() {
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert_eq!(server_binary_stale_bool(&server, false), Some(false));
+    }
+
+    #[test]
+    fn server_binary_stale_old_server_without_binary_digest() {
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            None,
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert_eq!(server_binary_stale_bool(&server, false), None);
+    }
+
+    #[test]
+    fn server_binary_stale_different_version() {
+        let server = running_server(
+            Some("0.0.0-old"),
+            Some("old-build".to_string()),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert_eq!(server_binary_stale_bool(&server, false), Some(true));
+    }
+
+    #[test]
+    fn server_binary_stale_remote_same_version_is_unknown() {
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert_eq!(server_binary_stale_bool(&server, true), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_handoff_hint_only_when_stale_and_capable() {
+        let capable = running_server(
+            Some("0.0.0-old"),
+            Some("old-build".to_string()),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert!(live_handoff_hint(&capable).is_some());
+
+        let no_cap = ServerRuntimeStatus::Running {
+            version: Some("0.0.0-old".to_string()),
+            binary_digest: Some("old-build".to_string()),
+            protocol: Some(crate::protocol::PROTOCOL_VERSION),
+            capabilities: Some(crate::api::schema::ServerCapabilities {
+                live_handoff: false,
+                detached_server_daemon: true,
+                endpoint_protocol_generation: Some(
+                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
+                ),
+                surface_interest: true,
+                health_check: true,
+                ssh_agent_registration: false,
+            }),
+        };
+        assert!(live_handoff_hint(&no_cap).is_none());
+
+        let not_stale = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert!(live_handoff_hint(&not_stale).is_none());
     }
 
     #[test]
     fn server_without_endpoint_baseline_requires_restart() {
-        let server = running_server(Some(crate::build_info::version().as_str()), None);
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            None,
+        );
 
         assert_eq!(restart_needed_bool(&server), Some(true));
-        assert_eq!(server_binary_stale_bool(&server), Some(false));
+        assert_eq!(server_binary_stale_bool(&server, false), Some(false));
     }
 }

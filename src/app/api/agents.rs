@@ -805,6 +805,7 @@ mod tests {
             "req-explain".into(),
             AgentTarget {
                 target: "vibe-smoke".into(),
+                metadata_only: false,
             },
         );
         let success: SuccessResponse = serde_json::from_str(&explained).unwrap();

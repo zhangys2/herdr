@@ -9191,6 +9191,13 @@
           "oneOf": [
             {
               "properties": {
+                "binary_digest": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "capabilities": {
                   "anyOf": [
                     {
