@@ -46,7 +46,7 @@ pub enum ResponseResult {
         version: String,
         protocol: u32,
         #[serde(default)]
-        build_id: Option<String>,
+        binary_digest: Option<String>,
         #[serde(default)]
         capabilities: Option<ServerCapabilities>,
     },

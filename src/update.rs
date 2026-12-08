@@ -3336,7 +3336,7 @@ mod tests {
         let release = fake_release("0.5.6", Some(4));
         let compatible = crate::api::RuntimeStatus {
             version: Some("0.5.5".to_string()),
-            build_id: None,
+            binary_digest: None,
             protocol: Some(2),
             capabilities: Some(crate::api::schema::ServerCapabilities {
                 live_handoff: true,
@@ -3412,7 +3412,7 @@ mod tests {
             requires_server_restart: true,
             server: crate::api::RuntimeStatus {
                 version: Some("0.6.2".to_string()),
-                build_id: None,
+                binary_digest: None,
                 protocol: Some(76),
                 capabilities: Some(crate::api::schema::ServerCapabilities {
                     live_handoff: true,
@@ -3606,7 +3606,7 @@ mod tests {
         crate::session::clear_explicit_session_for_test();
         let server = crate::api::RuntimeStatus {
             version: Some("0.5.5".to_string()),
-            build_id: None,
+            binary_digest: None,
             protocol: Some(2),
             capabilities: None,
         };
@@ -3673,7 +3673,7 @@ mod tests {
             requires_server_restart: false,
             server: crate::api::RuntimeStatus {
                 version: Some("9.8.6".to_string()),
-                build_id: None,
+                binary_digest: None,
                 protocol: Some(76),
                 capabilities: Some(crate::api::schema::ServerCapabilities {
                     live_handoff: true,

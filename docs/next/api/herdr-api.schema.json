@@ -9191,7 +9191,7 @@
           "oneOf": [
             {
               "properties": {
-                "build_id": {
+                "binary_digest": {
                   "default": null,
                   "type": [
                     "string",

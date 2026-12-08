@@ -7,7 +7,7 @@ use crate::api::schema::{Method, Request, ResponseResult};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeStatus {
     pub version: Option<String>,
-    pub build_id: Option<String>,
+    pub binary_digest: Option<String>,
     pub protocol: Option<u32>,
     pub capabilities: Option<crate::api::schema::ServerCapabilities>,
 }
@@ -48,11 +48,11 @@ pub fn read_runtime_status_at(
         ResponseResult::Pong {
             version,
             protocol,
-            build_id,
+            binary_digest,
             capabilities,
         } => Ok(Some(RuntimeStatus {
             version: Some(version),
-            build_id,
+            binary_digest,
             protocol: Some(protocol),
             capabilities,
         })),

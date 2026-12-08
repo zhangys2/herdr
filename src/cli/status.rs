@@ -73,7 +73,7 @@ fn parse_status_scope_args(
 enum ServerRuntimeStatus {
     Running {
         version: Option<String>,
-        build_id: Option<String>,
+        binary_digest: Option<String>,
         protocol: Option<u32>,
         capabilities: Option<crate::api::schema::ServerCapabilities>,
     },
@@ -154,7 +154,7 @@ fn print_server_status_body(server: &ServerRuntimeStatus, indent: &str) {
     match server {
         ServerRuntimeStatus::Running {
             version,
-            build_id: _,
+            binary_digest: _,
             protocol,
             capabilities,
         } => {
@@ -182,7 +182,7 @@ fn read_server_runtime_status() -> std::io::Result<ServerRuntimeStatus> {
     match super::target::server_status(&super::target::api_client()?) {
         Ok(status) => Ok(ServerRuntimeStatus::Running {
             version: status.version,
-            build_id: status.build_id,
+            binary_digest: status.binary_digest,
             protocol: status.protocol,
             capabilities: status.capabilities,
         }),
@@ -269,7 +269,7 @@ struct ServerStatusJson {
     status: &'static str,
     running: bool,
     version: Option<String>,
-    build_id: Option<String>,
+    binary_digest: Option<String>,
     protocol: Option<u32>,
     capabilities: Option<ServerCapabilitiesJson>,
     compatible: Option<bool>,
@@ -318,14 +318,14 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
     let mut status = match server {
         ServerRuntimeStatus::Running {
             version,
-            build_id,
+            binary_digest,
             protocol,
             capabilities,
         } => ServerStatusJson {
             status: "running",
             running: true,
             version: version.clone(),
-            build_id: build_id.clone(),
+            binary_digest: binary_digest.clone(),
             protocol: *protocol,
             capabilities: capabilities
                 .as_ref()
@@ -352,7 +352,7 @@ fn server_status_json(server: &ServerRuntimeStatus) -> ServerStatusJson {
             status: "not_running",
             running: false,
             version: None,
-            build_id: None,
+            binary_digest: None,
             protocol: None,
             capabilities: None,
             compatible: None,
@@ -393,7 +393,9 @@ fn restart_needed_bool(server: &ServerRuntimeStatus) -> Option<bool> {
 fn server_binary_stale_bool(server: &ServerRuntimeStatus, remote: bool) -> Option<bool> {
     match server {
         ServerRuntimeStatus::Running {
-            version, build_id, ..
+            version,
+            binary_digest,
+            ..
         } => {
             let version = version.as_deref()?;
             if version != crate::build_info::version() {
@@ -403,7 +405,7 @@ fn server_binary_stale_bool(server: &ServerRuntimeStatus, remote: bool) -> Optio
                 return None;
             }
             match (
-                build_id.as_deref(),
+                binary_digest.as_deref(),
                 crate::build_info::binary_digest().as_deref(),
             ) {
                 (Some(server_build), Some(client_build)) => Some(server_build != client_build),
@@ -464,12 +466,12 @@ mod tests {
 
     fn running_server(
         version: Option<&str>,
-        build_id: Option<String>,
+        binary_digest: Option<String>,
         endpoint_generation: Option<u32>,
     ) -> ServerRuntimeStatus {
         ServerRuntimeStatus::Running {
             version: version.map(str::to_owned),
-            build_id,
+            binary_digest,
             protocol: Some(crate::protocol::PROTOCOL_VERSION),
             capabilities: Some(crate::api::schema::ServerCapabilities {
                 live_handoff: true,
@@ -522,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn server_binary_stale_old_server_without_build_id() {
+    fn server_binary_stale_old_server_without_binary_digest() {
         let server = running_server(
             Some(crate::build_info::version().as_str()),
             None,
@@ -551,6 +553,7 @@ mod tests {
         assert_eq!(server_binary_stale_bool(&server, true), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn live_handoff_hint_only_when_stale_and_capable() {
         let capable = running_server(
@@ -562,7 +565,7 @@ mod tests {
 
         let no_cap = ServerRuntimeStatus::Running {
             version: Some("0.0.0-old".to_string()),
-            build_id: Some("old-build".to_string()),
+            binary_digest: Some("old-build".to_string()),
             protocol: Some(crate::protocol::PROTOCOL_VERSION),
             capabilities: Some(crate::api::schema::ServerCapabilities {
                 live_handoff: false,
