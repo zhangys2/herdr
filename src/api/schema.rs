@@ -89,6 +89,7 @@ operations::define_operations! {
     AgentFocus(AgentTarget) => "agent.focus", true, false;
     AgentStart(AgentStartParams) => "agent.start", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
+    AgentNew(AgentNewParams) => "agent.new", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
     PaneSplit(PaneSplitParams) => "pane.split", true, true;
     PaneSwap(PaneSwapParams) => "pane.swap", true, true;

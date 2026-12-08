@@ -1726,13 +1726,19 @@ impl PaneRuntimeIo {
                 return actor.queue_user_input_submission(text, enter, delay, deadline);
                 #[cfg(unix)]
                 {
-                    let _ = deadline;
-                    actor.queue_user_input_submission(text, enter, delay)
+                    match deadline {
+                        Some(deadline) => actor.queue_user_input_submission_with_deadline(
+                            text,
+                            enter,
+                            delay,
+                            Some(deadline),
+                        ),
+                        None => actor.queue_user_input_submission(text, enter, delay),
+                    }
                 }
             }
             #[cfg(test)]
             PaneRuntimeIo::TestChannel { sender, .. } => {
-                let _ = deadline;
                 let sender = sender.clone();
                 let (reply_tx, reply_rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
