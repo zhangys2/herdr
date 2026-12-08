@@ -147,7 +147,7 @@ pub(super) fn wait_for_agent(
         }
     };
     let until = agent_wait_statuses(params.until);
-    if agent_wait_matches(&initial, &until, None) {
+    if agent_wait_matches_with_children(&initial, &until, None, params.wait_children) {
         return agent_wait_success(request_id, initial).map(Some);
     }
 
@@ -157,6 +157,7 @@ pub(super) fn wait_for_agent(
             target: params.target,
             until,
             timeout_ms: params.timeout_ms,
+            wait_children: params.wait_children,
             initial,
             last_event_sequence,
             after_state_change_seq: None,
@@ -269,6 +270,7 @@ pub(super) fn prompt_agent(
                 target: target.clone(),
                 until: prompt_activity_statuses(),
                 timeout_ms: Some(effect_timeout_ms),
+                wait_children: false,
                 initial,
                 last_event_sequence,
                 after_state_change_seq: Some(prompt_state_change_seq),
@@ -298,6 +300,7 @@ pub(super) fn prompt_agent(
             target,
             until,
             timeout_ms: remaining_timeout_ms(wait.timeout_ms, wait_started),
+            wait_children: false,
             initial,
             // Replay from before submission so terminal lifecycle events consumed by
             // the activity gate still terminate this settled-state wait.
@@ -343,6 +346,7 @@ struct ResolvedAgentWait {
     target: String,
     until: Vec<crate::api::schema::AgentStatus>,
     timeout_ms: Option<u64>,
+    wait_children: bool,
     initial: crate::api::schema::AgentInfo,
     last_event_sequence: u64,
     after_state_change_seq: Option<u64>,
@@ -407,7 +411,20 @@ fn wait_for_resolved_agent(
                         {
                             let mut matched = wait.initial.clone();
                             matched.agent_status = status;
-                            return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                            if agent_wait_children_settled(&matched, wait.wait_children) {
+                                return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                            }
+                            if wait.wait_children
+                                && matches!(
+                                    status,
+                                    crate::api::schema::AgentStatus::Idle
+                                        | crate::api::schema::AgentStatus::Done
+                                )
+                            {
+                                matched_event_status = Some(status);
+                                should_probe = true;
+                                continue;
+                            }
                         }
                         return agent_wait_not_running(request_id)
                             .map(AgentWaitOutcome::Response)
@@ -474,11 +491,18 @@ fn wait_for_resolved_agent(
                     .map(Some);
             }
             if let Some(status) = matched_event_status {
-                let mut matched = current;
+                let mut matched = current.clone();
                 matched.agent_status = status;
-                return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                if agent_wait_children_settled(&matched, wait.wait_children) {
+                    return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                }
             }
-            if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
+            if agent_wait_matches_with_children(
+                &current,
+                &wait.until,
+                wait.after_state_change_seq,
+                wait.wait_children,
+            ) {
                 return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
             }
         }
@@ -502,7 +526,12 @@ fn wait_for_resolved_agent(
                     .map(AgentWaitOutcome::Response)
                     .map(Some);
             }
-            if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
+            if agent_wait_matches_with_children(
+                &current,
+                &wait.until,
+                wait.after_state_change_seq,
+                wait.wait_children,
+            ) {
                 return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
             }
             return agent_wait_timeout(request_id, wait.timeout_kind, &current)
@@ -556,6 +585,23 @@ fn agent_wait_matches(
 ) -> bool {
     until.contains(&agent.agent_status)
         && after_state_change_seq.is_none_or(|baseline| agent.state_change_seq > baseline)
+}
+fn agent_wait_matches_with_children(
+    agent: &crate::api::schema::AgentInfo,
+    until: &[crate::api::schema::AgentStatus],
+    after_state_change_seq: Option<u64>,
+    wait_children: bool,
+) -> bool {
+    agent_wait_matches(agent, until, after_state_change_seq)
+        && agent_wait_children_settled(agent, wait_children)
+}
+fn agent_wait_children_settled(agent: &crate::api::schema::AgentInfo, wait_children: bool) -> bool {
+    !wait_children
+        || !matches!(
+            agent.agent_status,
+            crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done
+        )
+        || agent.busy_children.unwrap_or(0) == 0
 }
 
 fn agent_get(
@@ -852,5 +898,41 @@ mod tests {
         let unavailable: ErrorResponse = serde_json::from_str(&unavailable).unwrap();
         assert_eq!(unavailable.id, "wait");
         assert_eq!(unavailable.error.code, "server_unavailable");
+    }
+    #[test]
+    fn agent_wait_children_requires_zero_for_idle_and_done_but_not_blocked() {
+        fn info(
+            status: crate::api::schema::AgentStatus,
+            busy_children: Option<u32>,
+        ) -> crate::api::schema::AgentInfo {
+            let mut value = serde_json::json!({"terminal_id":"term","agent_status":status,"workspace_id":"w","tab_id":"t","pane_id":"p","focused":false,"revision":0});
+            if let Some(count) = busy_children {
+                value["busy_children"] = serde_json::json!(count);
+            }
+            serde_json::from_value(value).unwrap()
+        }
+        let until = agent_wait_statuses(Vec::new());
+        for status in [
+            crate::api::schema::AgentStatus::Idle,
+            crate::api::schema::AgentStatus::Done,
+        ] {
+            for (busy_children, expected) in [(Some(2), false), (Some(0), true), (None, true)] {
+                assert_eq!(
+                    agent_wait_matches_with_children(
+                        &info(status, busy_children),
+                        &until,
+                        None,
+                        true
+                    ),
+                    expected
+                );
+            }
+        }
+        assert!(agent_wait_matches_with_children(
+            &info(crate::api::schema::AgentStatus::Blocked, Some(4)),
+            &until,
+            None,
+            true
+        ));
     }
 }

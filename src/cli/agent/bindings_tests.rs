@@ -65,6 +65,17 @@ fn agent_projection_defaults_and_ordered_read_policy() {
         serde_json::json!({"target":"opaque"})
     );
 }
+#[test]
+fn agent_wait_children_flag_parses_and_serializes() {
+    assert_eq!(
+        params(&["wait", "opaque", "--wait-children"]),
+        serde_json::json!({"target":"opaque","wait_children":true})
+    );
+    assert_eq!(
+        params(&["wait", "opaque"]),
+        serde_json::json!({"target":"opaque"})
+    );
+}
 
 #[test]
 fn agent_projection_nested_wait_omission_and_repeated_statuses() {

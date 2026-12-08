@@ -60,6 +60,12 @@ fn validate_timeout(value: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn wait_children() -> Input<bool> {
+    Input::flag("wait-children", |slot, _| {
+        *slot = true;
+        Ok(())
+    })
+}
 pub(crate) fn source() -> Input<ReadSource> {
     Input::value("source", "SOURCE", |slot, value| {
         *slot = parse_choice(READ_SOURCES, "read source", value)?;
@@ -259,7 +265,7 @@ pub(crate) fn command() -> Command {
             .group(ArgGroup::new("rename").args(["name", "clear"]).required(true)))
         .subcommand(leaf("wait", AgentWaitProjection::arguments(), "Wait until an agent reaches one of the requested states")
             .override_usage("herdr agent wait <TARGET> [OPTIONS]")
-            .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely."))
+            .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely. With --wait-children, idle and done also wait for active child processes to exit; blocked still returns immediately."))
         .subcommand(leaf("prompt", AgentPromptProjection::arguments(), "Submit a prompt to an agent")
             .args(AgentPromptWaitProjection::arguments().into_iter().map(|arg| arg.requires("wait")))
             .override_usage("herdr agent prompt <TARGET> <TEXT> [OPTIONS]")
