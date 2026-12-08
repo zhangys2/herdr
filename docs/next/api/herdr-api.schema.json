@@ -9191,6 +9191,13 @@
           "oneOf": [
             {
               "properties": {
+                "build_id": {
+                  "default": null,
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "capabilities": {
                   "anyOf": [
                     {

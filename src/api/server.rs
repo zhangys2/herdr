@@ -562,6 +562,7 @@ fn handle_request(
             result: ResponseResult::Pong {
                 version: crate::build_info::version(),
                 protocol: crate::protocol::PROTOCOL_VERSION,
+                build_id: crate::build_info::build_commit().map(str::to_owned),
                 capabilities,
             },
         })
