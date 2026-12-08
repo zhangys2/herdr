@@ -52,7 +52,7 @@ pub fn read_runtime_status_at(
             capabilities,
         } => Ok(Some(RuntimeStatus {
             version: Some(version),
-            build_id,
+            build_id: build_id,
             protocol: Some(protocol),
             capabilities,
         })),

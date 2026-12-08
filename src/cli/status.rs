@@ -114,9 +114,7 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         server_binary_stale_label(&server)
     );
     if server_binary_stale_bool(&server) == Some(true) {
-        println!(
-            "  upgrade without losing panes: herdr server live-handoff --import-exe <path>"
-        );
+        println!("  upgrade without losing panes: herdr server live-handoff --import-exe <path>");
     }
 
     Ok(0)
@@ -400,7 +398,10 @@ fn server_binary_stale_bool(server: &ServerRuntimeStatus) -> Option<bool> {
             if version.as_deref() != Some(crate::build_info::version().as_str()) {
                 return Some(true);
             }
-            match (build_id.as_deref(), crate::build_info::build_commit()) {
+            match (
+                build_id.as_deref(),
+                crate::build_info::binary_digest().as_deref(),
+            ) {
                 (Some(server_build), Some(client_build)) => Some(server_build != client_build),
                 _ => None,
             }
@@ -433,12 +434,12 @@ mod tests {
 
     fn running_server(
         version: Option<&str>,
-        build_id: Option<&str>,
+        build_id: Option<String>,
         endpoint_generation: Option<u32>,
     ) -> ServerRuntimeStatus {
         ServerRuntimeStatus::Running {
             version: version.map(str::to_owned),
-            build_id: build_id.map(str::to_owned),
+            build_id,
             protocol: Some(crate::protocol::PROTOCOL_VERSION),
             capabilities: Some(crate::api::schema::ServerCapabilities {
                 live_handoff: true,
@@ -453,7 +454,7 @@ mod tests {
 
     #[test]
     fn status_exposes_ssh_agent_registration() {
-        let server = running_server(Some("test"), Some("test-build"), None);
+        let server = running_server(Some("test"), Some("test-build".to_string()), None);
         let value = serde_json::to_value(server_status_json(&server)).unwrap();
         assert_eq!(value["capabilities"]["ssh_agent_registration"], false);
     }
@@ -462,7 +463,7 @@ mod tests {
     fn stale_compatible_server_does_not_require_restart() {
         let server = running_server(
             Some("0.0.0-old"),
-            Some("old-build"),
+            Some("old-build".to_string()),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
 
@@ -474,7 +475,7 @@ mod tests {
     fn server_binary_stale_same_version_different_build() {
         let server = running_server(
             Some(crate::build_info::version().as_str()),
-            Some("different-build"),
+            Some("different-build".to_string()),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
         assert_eq!(server_binary_stale_bool(&server), Some(true));
@@ -484,7 +485,7 @@ mod tests {
     fn server_binary_stale_same_build() {
         let server = running_server(
             Some(crate::build_info::version().as_str()),
-            crate::build_info::build_commit(),
+            crate::build_info::binary_digest(),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
         assert_eq!(server_binary_stale_bool(&server), Some(false));
@@ -504,7 +505,7 @@ mod tests {
     fn server_binary_stale_different_version() {
         let server = running_server(
             Some("0.0.0-old"),
-            Some("old-build"),
+            Some("old-build".to_string()),
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
         assert_eq!(server_binary_stale_bool(&server), Some(true));
@@ -512,7 +513,11 @@ mod tests {
 
     #[test]
     fn server_without_endpoint_baseline_requires_restart() {
-        let server = running_server(Some(crate::build_info::version().as_str()), crate::build_info::build_commit(), None);
+        let server = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            None,
+        );
 
         assert_eq!(restart_needed_bool(&server), Some(true));
         assert_eq!(server_binary_stale_bool(&server), Some(false));

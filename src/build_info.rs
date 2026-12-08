@@ -1,5 +1,8 @@
 //! Build identity helpers.
 
+use std::io::Read;
+use std::sync::OnceLock;
+
 pub const BASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn channel() -> &'static str {
@@ -10,8 +13,26 @@ pub fn build_id() -> Option<&'static str> {
     non_empty(option_env!("HERDR_BUILD_ID"))
 }
 
-pub fn build_commit() -> Option<&'static str> {
-    non_empty(option_env!("HERDR_BUILD_COMMIT"))
+static BINARY_DIGEST: OnceLock<Option<String>> = OnceLock::new();
+
+pub fn binary_digest() -> Option<String> {
+    use sha2::Digest;
+    BINARY_DIGEST
+        .get_or_init(|| {
+            let path = std::env::current_exe().ok()?;
+            let mut file = std::fs::File::open(&path).ok()?;
+            let mut hasher = sha2::Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let read = file.read(&mut buffer).ok()?;
+                if read == 0 {
+                    break;
+                }
+                hasher.update(&buffer[..read]);
+            }
+            Some(format!("{:x}", hasher.finalize()))
+        })
+        .clone()
 }
 
 pub fn version() -> String {
