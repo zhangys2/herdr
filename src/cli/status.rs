@@ -113,8 +113,8 @@ fn print_full_status(json: bool) -> std::io::Result<i32> {
         "  server_binary_stale: {}",
         server_binary_stale_label(&server)
     );
-    if server_binary_stale_bool(&server, super::target::is_remote()) == Some(true) {
-        println!("  upgrade without losing panes: herdr server live-handoff --import-exe <path>");
+    if let Some(hint) = live_handoff_hint(&server) {
+        println!("{hint}");
     }
 
     Ok(0)
@@ -395,7 +395,8 @@ fn server_binary_stale_bool(server: &ServerRuntimeStatus, remote: bool) -> Optio
         ServerRuntimeStatus::Running {
             version, build_id, ..
         } => {
-            if version.as_deref() != Some(crate::build_info::version().as_str()) {
+            let version = version.as_deref()?;
+            if version != crate::build_info::version() {
                 return Some(true);
             }
             if remote {
@@ -411,6 +412,32 @@ fn server_binary_stale_bool(server: &ServerRuntimeStatus, remote: bool) -> Optio
         }
         ServerRuntimeStatus::NotRunning => Some(false),
     }
+}
+
+#[cfg(unix)]
+fn live_handoff_hint(server: &ServerRuntimeStatus) -> Option<String> {
+    if super::target::is_remote() {
+        return None;
+    }
+    let capabilities = match server {
+        ServerRuntimeStatus::Running { capabilities, .. } => capabilities.as_ref()?,
+        _ => return None,
+    };
+    if !capabilities.live_handoff {
+        return None;
+    }
+    if server_binary_stale_bool(server, false) != Some(true) {
+        return None;
+    }
+    Some(format!(
+        "  hand off to this binary: herdr server live-handoff --import-exe {}",
+        current_exe_label()
+    ))
+}
+
+#[cfg(not(unix))]
+fn live_handoff_hint(_server: &ServerRuntimeStatus) -> Option<String> {
+    None
 }
 
 fn print_json(value: &impl Serialize) -> std::io::Result<()> {
@@ -522,6 +549,40 @@ mod tests {
             Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
         );
         assert_eq!(server_binary_stale_bool(&server, true), None);
+    }
+
+    #[test]
+    fn live_handoff_hint_only_when_stale_and_capable() {
+        let capable = running_server(
+            Some("0.0.0-old"),
+            Some("old-build".to_string()),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert!(live_handoff_hint(&capable).is_some());
+
+        let no_cap = ServerRuntimeStatus::Running {
+            version: Some("0.0.0-old".to_string()),
+            build_id: Some("old-build".to_string()),
+            protocol: Some(crate::protocol::PROTOCOL_VERSION),
+            capabilities: Some(crate::api::schema::ServerCapabilities {
+                live_handoff: false,
+                detached_server_daemon: true,
+                endpoint_protocol_generation: Some(
+                    crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION,
+                ),
+                surface_interest: true,
+                health_check: true,
+                ssh_agent_registration: false,
+            }),
+        };
+        assert!(live_handoff_hint(&no_cap).is_none());
+
+        let not_stale = running_server(
+            Some(crate::build_info::version().as_str()),
+            crate::build_info::binary_digest(),
+            Some(crate::protocol::endpoint::ENDPOINT_PROTOCOL_GENERATION),
+        );
+        assert!(live_handoff_hint(&not_stale).is_none());
     }
 
     #[test]
