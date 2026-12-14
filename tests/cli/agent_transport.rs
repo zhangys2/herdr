@@ -281,3 +281,65 @@ fn prompt_wait_is_sent_as_one_agent_request() {
     server.join().unwrap();
     cleanup_test_base(&base);
 }
+
+#[test]
+fn agent_new_uses_agent_info_and_does_not_retry_after_timeout() {
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, line) = accept_fake_cli_operation(&listener);
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["method"], "agent.new");
+        writeln!(stream, "{}", serde_json::json!({"id":request["id"],"result":{"type":"agent_info","agent":{"terminal_id":"term_1","name":"reviewer","agent":"vibe","agent_status":"idle","agent_session":{"source":"mistral-vibe","agent":"vibe","kind":"id","value":"new-session"},"workspace_id":"w1","tab_id":"w1:t1","pane_id":"w1:p1","focused":true,"revision":1}}})).unwrap();
+        stream.flush().unwrap();
+    });
+    let output = run_cli(
+        &socket_path,
+        &["agent", "new", "reviewer", "--timeout=12000"],
+    );
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["result"]["type"], "agent_info");
+    assert_eq!(
+        response["result"]["agent"]["agent_session"]["value"],
+        "new-session"
+    );
+    server.join().unwrap();
+    cleanup_test_base(&base);
+
+    let base = unique_test_dir();
+    fs::create_dir_all(&base).unwrap();
+    let socket_path = base.join("herdr.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, line) = accept_fake_cli_operation(&listener);
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["method"], "agent.new");
+        writeln!(stream, "{}", serde_json::json!({"id":request["id"],"error":{"code":"timeout","message":"timed out waiting for agent.new"}})).unwrap();
+        stream.flush().unwrap();
+        finished_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    });
+    let output = run_cli(
+        &socket_path,
+        &["agent", "new", "reviewer", "--timeout=12000"],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let response: serde_json::Value = serde_json::from_str(stderr.lines().next().unwrap()).unwrap();
+    assert_eq!(response["error"]["code"], "timeout");
+    finished_tx.send(()).unwrap();
+    server.join().unwrap();
+    cleanup_test_base(&base);
+}
