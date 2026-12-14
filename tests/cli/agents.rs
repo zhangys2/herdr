@@ -149,6 +149,188 @@ fn busy_children_is_get_only_after_agent_start_waits_for_shell_initialization() 
     cleanup_spawned_herdr(herdr, base);
 }
 
+fn write_fake_vibe(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = base.join("bin");
+    let spawn_child = base.join("spawn-child");
+    let release_child = base.join("release-child");
+    let fake_vibe = bin.join("vibe");
+    fs::create_dir_all(&bin).unwrap();
+    // Starts in session-0 and idles until it reads `/clear`. It then pauses
+    // briefly, because `agent new` only confirms a session change that lands
+    // after the prompt is acknowledged. If `spawn-child` exists it leaves a
+    // background child running until `release-child` appears, and finally
+    // reports the new session.
+    fs::write(
+        &fake_vibe,
+        format!(
+            "#!/bin/sh\n\
+             herdr='{herdr}'\n\
+             export HERDR_AGENT=vibe\n\
+             \"$herdr\" pane report-agent \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --state idle --seq 1 >/dev/null\n\
+             \"$herdr\" pane report-agent-session \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --seq 2 --agent-session-id session-0 --session-start-source startup >/dev/null\n\
+             n=0\n\
+             while IFS= read -r line; do\n\
+             [ \"$line\" = /clear ] || continue\n\
+             n=$((n+1))\n\
+             /bin/sleep 0.5\n\
+             if [ -e '{spawn}' ]; then\n\
+             ( while [ ! -e '{release}' ]; do /bin/sleep 0.1; done ) </dev/null >/dev/null 2>&1 &\n\
+             fi\n\
+             \"$herdr\" pane report-agent-session \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --seq $((n+2)) --agent-session-id \"session-$n\" >/dev/null\n\
+             done\n",
+            herdr = env!("CARGO_BIN_EXE_herdr"),
+            spawn = spawn_child.display(),
+            release = release_child.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_vibe, fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, spawn_child, release_child)
+}
+
+#[test]
+fn agent_new_then_wait_children_waits_for_child_and_does_not_hang_without_one() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let (bin, spawn_child, release_child) = write_fake_vibe(&base);
+    let inherited_path = std::env::var("PATH").unwrap_or_default();
+    let path_override = format!("{}:{inherited_path}", bin.display());
+    let herdr = spawn_herdr_with_path(
+        &config_home,
+        &runtime_dir,
+        &socket_path,
+        Some(Path::new(&path_override)),
+    );
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "worker",
+            "--kind",
+            "vibe",
+            "--pane",
+            pane_id,
+            "--timeout",
+            "8000",
+        ],
+    );
+
+    // No children: wait --wait-children returns promptly after agent new.
+    let new = run_cli_json(
+        &socket_path,
+        &["agent", "new", "worker", "--timeout", "8000"],
+    );
+    assert_eq!(
+        new["result"]["agent"]["agent_session"]["value"],
+        "session-1"
+    );
+    let started = Instant::now();
+    let waited = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "wait",
+            "worker",
+            "--until",
+            "idle",
+            "--wait-children",
+            "--timeout",
+            "5000",
+        ],
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "wait --wait-children hung without children"
+    );
+    assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
+    assert_eq!(waited["result"]["agent"]["busy_children"], 0, "{waited}");
+
+    // A child spawned by the new conversation keeps the wait open until it exits.
+    fs::write(&spawn_child, "").unwrap();
+    let new = run_cli_json(
+        &socket_path,
+        &["agent", "new", "worker", "--timeout", "8000"],
+    );
+    assert_eq!(
+        new["result"]["agent"]["agent_session"]["value"],
+        "session-2"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(100), || {
+            run_cli_json(&socket_path, &["agent", "get", "worker"])["result"]["agent"]
+                ["busy_children"]
+                .as_u64()
+                .is_some_and(|count| count > 0)
+        }),
+        "the fake agent's child was never counted as busy"
+    );
+    // Without --wait-children the idle agent matches while the child runs.
+    run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "wait",
+            "worker",
+            "--until",
+            "idle",
+            "--timeout",
+            "2000",
+        ],
+    );
+
+    let mut waiter = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        .env("HERDR_SOCKET_PATH", &socket_path)
+        .args([
+            "agent",
+            "wait",
+            "worker",
+            "--until",
+            "idle",
+            "--wait-children",
+            "--timeout",
+            "30000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "wait --wait-children returned while the child was still running"
+    );
+
+    fs::write(&release_child, "").unwrap();
+    let finished = wait_until(Duration::from_secs(10), Duration::from_millis(100), || {
+        waiter.try_wait().unwrap().is_some()
+    });
+    if !finished {
+        let _ = waiter.kill();
+    }
+    let output = waiter.wait_with_output().unwrap();
+    assert!(
+        finished && output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let waited: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
+    assert_eq!(waited["result"]["agent"]["busy_children"], 0, "{waited}");
+
+    cleanup_spawned_herdr(herdr, base);
+}
+
 #[test]
 fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     let base = unique_test_dir();
