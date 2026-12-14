@@ -444,11 +444,12 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
     if bases.first() != Some(&short_tmp) {
         bases.push(short_tmp);
     }
+    bases.dedup();
 
     let mut last_error = None;
     let mut path_fits = false;
     for base in bases {
-        reap_stale_ssh_config_dirs(&base);
+        reap_stale_ssh_config_dirs_once(&base);
         for attempt in 0..100 {
             let dir = base.join(format!("herdr-ssh-{}-{attempt}", std::process::id()));
             if !fits_unix_socket_path(&dir.join(control_socket_name)) {
@@ -508,10 +509,35 @@ fn process_is_dead(pid: u32) -> bool {
     result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
+/// Runs [`reap_stale_ssh_config_dirs`] at most once per process for each base,
+/// so repeated config-dir creation does not rescan the temp dir every time.
+fn reap_stale_ssh_config_dirs_once(base: &Path) {
+    static SCANNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    let key = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let first_scan = SCANNED
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut scanned| scanned.insert(key))
+        .unwrap_or(false);
+    if first_scan {
+        reap_stale_ssh_config_dirs(base);
+    }
+}
+
 /// Removes `herdr-ssh-<pid>-<n>` directories directly under `base` that a
 /// crashed or killed herdr left behind. Only real directories (never
 /// symlinks) owned by the current user whose pid no longer exists are
 /// removed. A pid that was reused leaves the directory in place, which is safe.
+///
+/// Residual risk, accepted: the check is path based, so a directory swapped
+/// for a symlink between the metadata check and `remove_dir_all` is a TOCTOU
+/// window (`remove_dir_all` does not follow a symlink at the top level, and
+/// only entries owned by the current user are considered). A pid namespace
+/// that shares this temp dir (containers, bwrap) can make a live process look
+/// dead, which would remove its config dir. On macOS the same code runs, but
+/// the temp dir is per-user under `/var/folders` and the `/tmp` fallback
+/// base is scanned the same way.
 fn reap_stale_ssh_config_dirs(base: &Path) {
     use std::os::unix::fs::MetadataExt;
 
@@ -718,37 +744,93 @@ mod tests {
         }
     }
 
+    /// Removes the directory on drop so failed runs leave nothing behind.
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Kills and reaps a spawned child on drop.
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn unique_reaper_base(label: &str) -> TempDirGuard {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("herdr-reap-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        TempDirGuard(base)
+    }
+
     #[test]
     fn reaper_removes_only_dead_pid_ssh_dirs() {
-        let base = std::env::temp_dir().join(format!("herdr-reap-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
+        let guard = unique_reaper_base("dead");
+        let base = &guard.0;
 
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let dead_pid = child.id();
-        child.wait().unwrap();
+        // 2_000_000_000 is a valid pid_t above every kernel's pid limit, so
+        // no process can own it (unlike a reaped child, whose pid may recycle).
+        let dead_pid = 2_000_000_000_u32;
+        // A live process that is not us, so a broken liveness check cannot
+        // pass by accident.
+        let foreign = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn sleep"),
+        );
+        let foreign_pid = foreign.0.id();
 
         let stale = base.join(format!("herdr-ssh-{dead_pid}-0"));
         let live = base.join(format!("herdr-ssh-{}-0", std::process::id()));
+        let live_foreign = base.join(format!("herdr-ssh-{foreign_pid}-0"));
         let other_name = base.join(format!("herdr-ssh-metadata-{dead_pid}"));
         let plain_file = base.join(format!("herdr-ssh-{dead_pid}-1"));
         let link_target = base.join("link-target");
         let symlink = base.join(format!("herdr-ssh-{dead_pid}-2"));
-        for dir in [&stale, &live, &other_name, &link_target] {
+        for dir in [&stale, &live, &live_foreign, &other_name, &link_target] {
             std::fs::create_dir(dir).unwrap();
         }
         std::fs::write(stale.join("config"), b"x").unwrap();
         std::fs::write(&plain_file, b"x").unwrap();
         std::os::unix::fs::symlink(&link_target, &symlink).unwrap();
 
-        reap_stale_ssh_config_dirs(&base);
+        reap_stale_ssh_config_dirs(base);
 
         assert!(!stale.exists());
         assert!(live.exists());
+        assert!(live_foreign.exists(), "live foreign pid dir was reaped");
         assert!(other_name.exists());
         assert!(plain_file.exists());
         assert!(symlink.exists() && link_target.exists());
-        let _ = std::fs::remove_dir_all(&base);
+        drop(foreign);
+    }
+
+    #[test]
+    fn reaper_scans_each_base_at_most_once() {
+        let guard = unique_reaper_base("once");
+        let base = &guard.0;
+        let first = base.join("herdr-ssh-2000000000-0");
+        let second = base.join("herdr-ssh-2000000000-1");
+
+        std::fs::create_dir(&first).unwrap();
+        reap_stale_ssh_config_dirs_once(base);
+        assert!(!first.exists());
+
+        std::fs::create_dir(&second).unwrap();
+        reap_stale_ssh_config_dirs_once(base);
+        assert!(second.exists(), "second call rescanned the base");
     }
 
     #[test]
