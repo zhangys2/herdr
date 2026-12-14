@@ -426,7 +426,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::path::PathBuf::from(format!("/tmp/ha-{name}-{}-{nanos}", std::process::id()))
+        crate::test_temp::test_temp_base().join(format!("ha-{name}-{}-{nanos}", std::process::id()))
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub(super) fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!("/tmp/hcli-{}-{nanos}", std::process::id()))
+    crate::support::test_temp_base().join(format!("hcli-{}-{nanos}", std::process::id()))
 }
 
 pub(super) fn managed_github_plugin_dir(config_home: &Path) -> PathBuf {

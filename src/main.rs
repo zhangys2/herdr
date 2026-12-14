@@ -806,9 +806,38 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+mod test_temp;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn test_temp_base_cap_keeps_longest_test_socket_under_sun_path_limit() {
+        use std::path::PathBuf;
+        use test_temp::*;
+        let longest = MAX_TEST_TEMP_BASE_LEN + LONGEST_TEST_SOCKET_SUFFIX.len();
+        assert!(
+            longest <= MAX_SOCKET_PATH_LEN,
+            "temp base cap {MAX_TEST_TEMP_BASE_LEN} + suffix leaves a {longest} byte socket path"
+        );
+        // A base exactly at the cap is used as is; one byte over falls back.
+        let at_cap = PathBuf::from(format!("/{}", "a".repeat(MAX_TEST_TEMP_BASE_LEN - 1)));
+        assert_eq!(pick_test_temp_base(at_cap.clone()), at_cap);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_temp_base_falls_back_to_tmp_when_temp_dir_is_too_long() {
+        use std::path::PathBuf;
+        use test_temp::*;
+        let long = PathBuf::from(format!("/{}", "a".repeat(MAX_TEST_TEMP_BASE_LEN)));
+        assert_eq!(pick_test_temp_base(long), PathBuf::from("/tmp"));
+        let short = PathBuf::from("/var/tmp");
+        assert_eq!(pick_test_temp_base(short.clone()), short);
+    }
 
     #[test]
     fn default_config_lists_ui_accent_before_nested_tables() {

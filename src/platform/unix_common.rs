@@ -444,10 +444,12 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
     if bases.first() != Some(&short_tmp) {
         bases.push(short_tmp);
     }
+    bases.dedup();
 
     let mut last_error = None;
     let mut path_fits = false;
     for base in bases {
+        reap_stale_ssh_config_dirs_once(&base);
         for attempt in 0..100 {
             let dir = base.join(format!("herdr-ssh-{}-{attempt}", std::process::id()));
             if !fits_unix_socket_path(&dir.join(control_socket_name)) {
@@ -482,6 +484,109 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
         message,
     ))
 }
+
+/// Parses `herdr-ssh-<pid>-<attempt>` exactly; anything else (including the
+/// `herdr-ssh-agent-*` and `herdr-ssh-metadata-*` names) yields `None`.
+fn ssh_config_dir_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("herdr-ssh-")?;
+    let (pid, attempt) = rest.split_once('-')?;
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(pid) || !all_digits(attempt) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+fn process_is_dead(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    let result = unsafe { libc::kill(pid, 0) };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Runs [`reap_stale_ssh_config_dirs`] at most once per process for each base,
+/// so repeated config-dir creation does not rescan the temp dir every time.
+fn reap_stale_ssh_config_dirs_once(base: &Path) {
+    static SCANNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    let key = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let first_scan = SCANNED
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut scanned| scanned.insert(key))
+        .unwrap_or(false);
+    if first_scan {
+        reap_stale_ssh_config_dirs(base);
+    }
+}
+
+/// Removes `herdr-ssh-<pid>-<n>` directories directly under `base` that a
+/// crashed or killed herdr left behind. Only real directories (never
+/// symlinks) owned by the current user whose pid no longer exists and whose
+/// mtime is older than [`SSH_CONFIG_DIR_MIN_AGE`] are removed. Liveness is
+/// checked again immediately before removal.
+///
+/// Residual risk, accepted: a dead pid can be reused and the new process can
+/// create or reuse a matching `herdr-ssh-<pid>-<n>` directory. The age guard
+/// and the re-check narrow that window to a directory that is old, owned by
+/// us, and whose pid is reused between the final liveness check and
+/// `remove_dir_all`; they do not close it.
+///
+/// Also accepted: the check is path based, so a directory swapped
+/// for a symlink between the metadata check and `remove_dir_all` is a TOCTOU
+/// window (`remove_dir_all` does not follow a symlink at the top level, and
+/// only entries owned by the current user are considered). A pid namespace
+/// that shares this temp dir (containers, bwrap) can make a live process look
+/// dead, which would remove its config dir. On macOS the same code runs, but
+/// the temp dir is per-user under `/var/folders` and the `/tmp` fallback
+/// base is scanned the same way.
+fn reap_stale_ssh_config_dirs(base: &Path) {
+    use std::os::unix::fs::MetadataExt;
+
+    let now = std::time::SystemTime::now();
+
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(ssh_config_dir_pid) else {
+            continue;
+        };
+        if pid == std::process::id() || !process_is_dead(pid) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_dir() || metadata.uid() != euid {
+            continue;
+        }
+        // A recently created or modified directory may belong to a process
+        // that reused the pid; leave it alone. An unreadable or future mtime
+        // counts as recent.
+        let old_enough = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= SSH_CONFIG_DIR_MIN_AGE);
+        if !old_enough || !process_is_dead(pid) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+/// Directories touched more recently than this are never reaped.
+const SSH_CONFIG_DIR_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(crate) fn create_remote_ssh_config_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -644,6 +749,143 @@ pub(crate) fn set_default_plugin_pane_pwd(env: &mut Vec<(String, String)>, cwd: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_config_dir_pid_matches_only_exact_pattern() {
+        assert_eq!(ssh_config_dir_pid("herdr-ssh-123-0"), Some(123));
+        for name in [
+            "herdr-ssh-123",
+            "herdr-ssh--0",
+            "herdr-ssh-12a-0",
+            "herdr-ssh-123-x",
+            "herdr-ssh-123-0-extra",
+            "herdr-ssh-agent-123",
+            "herdr-ssh-metadata-123",
+            "herdr-ssh-123-0.sock",
+            "xherdr-ssh-123-0",
+        ] {
+            assert_eq!(ssh_config_dir_pid(name), None, "{name}");
+        }
+    }
+
+    /// Removes the directory on drop so failed runs leave nothing behind.
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Kills and reaps a spawned child on drop.
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn unique_reaper_base(label: &str) -> TempDirGuard {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("herdr-reap-{label}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        TempDirGuard(base)
+    }
+
+    /// Backdates a directory's mtime so the reaper's age guard accepts it.
+    fn age_dir(path: &Path) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    #[test]
+    fn reaper_skips_recently_modified_dead_pid_dir() {
+        let guard = unique_reaper_base("recent");
+        let base = &guard.0;
+        let recent = base.join("herdr-ssh-2000000000-0");
+        let old = base.join("herdr-ssh-2000000000-1");
+        std::fs::create_dir(&recent).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        age_dir(&old);
+
+        reap_stale_ssh_config_dirs(base);
+
+        assert!(recent.exists(), "recent dir was reaped");
+        assert!(!old.exists(), "old dir was kept");
+    }
+
+    #[test]
+    fn reaper_removes_only_dead_pid_ssh_dirs() {
+        let guard = unique_reaper_base("dead");
+        let base = &guard.0;
+
+        // 2_000_000_000 is a valid pid_t above every kernel's pid limit, so
+        // no process can own it (unlike a reaped child, whose pid may recycle).
+        let dead_pid = 2_000_000_000_u32;
+        // A live process that is not us, so a broken liveness check cannot
+        // pass by accident.
+        let foreign = ChildGuard(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn sleep"),
+        );
+        let foreign_pid = foreign.0.id();
+
+        let stale = base.join(format!("herdr-ssh-{dead_pid}-0"));
+        let live = base.join(format!("herdr-ssh-{}-0", std::process::id()));
+        let live_foreign = base.join(format!("herdr-ssh-{foreign_pid}-0"));
+        let other_name = base.join(format!("herdr-ssh-metadata-{dead_pid}"));
+        let plain_file = base.join(format!("herdr-ssh-{dead_pid}-1"));
+        let link_target = base.join("link-target");
+        let symlink = base.join(format!("herdr-ssh-{dead_pid}-2"));
+        for dir in [&stale, &live, &live_foreign, &other_name, &link_target] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(stale.join("config"), b"x").unwrap();
+        age_dir(&stale);
+        for dir in [&live, &live_foreign] {
+            age_dir(dir);
+        }
+        std::fs::write(&plain_file, b"x").unwrap();
+        std::os::unix::fs::symlink(&link_target, &symlink).unwrap();
+
+        reap_stale_ssh_config_dirs(base);
+
+        assert!(!stale.exists());
+        assert!(live.exists());
+        assert!(live_foreign.exists(), "live foreign pid dir was reaped");
+        assert!(other_name.exists());
+        assert!(plain_file.exists());
+        assert!(symlink.exists() && link_target.exists());
+        drop(foreign);
+    }
+
+    #[test]
+    fn reaper_scans_each_base_at_most_once() {
+        let guard = unique_reaper_base("once");
+        let base = &guard.0;
+        let first = base.join("herdr-ssh-2000000000-0");
+        let second = base.join("herdr-ssh-2000000000-1");
+
+        std::fs::create_dir(&first).unwrap();
+        age_dir(&first);
+        reap_stale_ssh_config_dirs_once(base);
+        assert!(!first.exists());
+
+        std::fs::create_dir(&second).unwrap();
+        reap_stale_ssh_config_dirs_once(base);
+        assert!(second.exists(), "second call rescanned the base");
+    }
 
     #[test]
     fn server_hangup_evidence_expires() {

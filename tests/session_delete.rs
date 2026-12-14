@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
 /// Owns a unique configuration directory; only child CLIs receive its environment.
 struct SessionConfig {
     root: PathBuf,
@@ -13,7 +17,7 @@ impl SessionConfig {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         // Keep Unix socket paths below the host's length limit.
         #[cfg(unix)]
-        let base = PathBuf::from("/tmp");
+        let base = test_temp::test_temp_base();
         #[cfg(not(unix))]
         let base = std::env::temp_dir();
         let root = base.join(format!(
