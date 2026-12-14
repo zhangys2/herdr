@@ -448,6 +448,7 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
     let mut last_error = None;
     let mut path_fits = false;
     for base in bases {
+        reap_stale_ssh_config_dirs(&base);
         for attempt in 0..100 {
             let dir = base.join(format!("herdr-ssh-{}-{attempt}", std::process::id()));
             if !fits_unix_socket_path(&dir.join(control_socket_name)) {
@@ -481,6 +482,60 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
         },
         message,
     ))
+}
+
+/// Parses `herdr-ssh-<pid>-<attempt>` exactly; anything else (including the
+/// `herdr-ssh-agent-*` and `herdr-ssh-metadata-*` names) yields `None`.
+fn ssh_config_dir_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix("herdr-ssh-")?;
+    let (pid, attempt) = rest.split_once('-')?;
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !all_digits(pid) || !all_digits(attempt) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+fn process_is_dead(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    let result = unsafe { libc::kill(pid, 0) };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Removes `herdr-ssh-<pid>-<n>` directories directly under `base` that a
+/// crashed or killed herdr left behind. Only real directories (never
+/// symlinks) owned by the current user whose pid no longer exists are
+/// removed. A pid that was reused leaves the directory in place, which is safe.
+fn reap_stale_ssh_config_dirs(base: &Path) {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    // SAFETY: geteuid has no preconditions.
+    let euid = unsafe { libc::geteuid() };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(ssh_config_dir_pid) else {
+            continue;
+        };
+        if pid == std::process::id() || !process_is_dead(pid) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() && metadata.uid() == euid {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 pub(crate) fn create_remote_ssh_config_file(path: &Path) -> std::io::Result<std::fs::File> {
@@ -644,6 +699,57 @@ pub(crate) fn set_default_plugin_pane_pwd(env: &mut Vec<(String, String)>, cwd: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_config_dir_pid_matches_only_exact_pattern() {
+        assert_eq!(ssh_config_dir_pid("herdr-ssh-123-0"), Some(123));
+        for name in [
+            "herdr-ssh-123",
+            "herdr-ssh--0",
+            "herdr-ssh-12a-0",
+            "herdr-ssh-123-x",
+            "herdr-ssh-123-0-extra",
+            "herdr-ssh-agent-123",
+            "herdr-ssh-metadata-123",
+            "herdr-ssh-123-0.sock",
+            "xherdr-ssh-123-0",
+        ] {
+            assert_eq!(ssh_config_dir_pid(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn reaper_removes_only_dead_pid_ssh_dirs() {
+        let base = std::env::temp_dir().join(format!("herdr-reap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead_pid = child.id();
+        child.wait().unwrap();
+
+        let stale = base.join(format!("herdr-ssh-{dead_pid}-0"));
+        let live = base.join(format!("herdr-ssh-{}-0", std::process::id()));
+        let other_name = base.join(format!("herdr-ssh-metadata-{dead_pid}"));
+        let plain_file = base.join(format!("herdr-ssh-{dead_pid}-1"));
+        let link_target = base.join("link-target");
+        let symlink = base.join(format!("herdr-ssh-{dead_pid}-2"));
+        for dir in [&stale, &live, &other_name, &link_target] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::fs::write(stale.join("config"), b"x").unwrap();
+        std::fs::write(&plain_file, b"x").unwrap();
+        std::os::unix::fs::symlink(&link_target, &symlink).unwrap();
+
+        reap_stale_ssh_config_dirs(&base);
+
+        assert!(!stale.exists());
+        assert!(live.exists());
+        assert!(other_name.exists());
+        assert!(plain_file.exists());
+        assert!(symlink.exists() && link_target.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn server_hangup_evidence_expires() {

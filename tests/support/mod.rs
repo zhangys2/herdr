@@ -26,6 +26,28 @@ const CLIENT_MESSAGE_CLIENT_SHELL_PANE_INPUT: u32 = 13;
 const CLIENT_MESSAGE_CLIENT_SHELL_FOCUS: u32 = 18;
 const CLIENT_MESSAGE_ENDPOINT_CONTROL: u32 = 20;
 
+/// Longest temp-dir path (in bytes) that still leaves room for the deepest
+/// socket path the integration tests build under it, given the ~104 byte
+/// `sun_path` limit.
+const MAX_TEST_TEMP_BASE_LEN: usize = 32;
+
+/// Base directory for per-test scratch dirs and Unix sockets.
+///
+/// Honors `TMPDIR` through `std::env::temp_dir()`. When that path is too long
+/// to keep socket paths under the `sun_path` limit (for example macOS's
+/// `/var/folders/...`), fall back to `/tmp`.
+pub fn test_temp_base() -> PathBuf {
+    let base = std::env::temp_dir();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if base.as_os_str().as_bytes().len() > MAX_TEST_TEMP_BASE_LEN {
+            return PathBuf::from("/tmp");
+        }
+    }
+    base
+}
+
 pub fn isolate_herdr_test_process(command: &mut CommandBuilder) {
     command.env_remove("HERDR_STARTUP_CWD");
     command.env_remove("HERDR_SESSION");

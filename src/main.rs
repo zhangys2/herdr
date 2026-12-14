@@ -806,6 +806,19 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+/// Temp base for unit tests that bind Unix sockets: honors `TMPDIR`, but falls
+/// back to `/tmp` when the path is too long to stay under `sun_path`.
+#[cfg(all(test, unix))]
+pub(crate) fn short_test_temp_base() -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+
+    let base = std::env::temp_dir();
+    if base.as_os_str().as_bytes().len() > 32 {
+        return std::path::PathBuf::from("/tmp");
+    }
+    base
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

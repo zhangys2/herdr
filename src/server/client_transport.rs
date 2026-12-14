@@ -1588,7 +1588,7 @@ mod tests {
         #[cfg(unix)]
         {
             let _ = name;
-            PathBuf::from("/tmp").join(filename)
+            crate::short_test_temp_base().join(filename)
         }
         #[cfg(windows)]
         {

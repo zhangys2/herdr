@@ -13,7 +13,16 @@ impl SessionConfig {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         // Keep Unix socket paths below the host's length limit.
         #[cfg(unix)]
-        let base = PathBuf::from("/tmp");
+        let base = {
+            use std::os::unix::ffi::OsStrExt;
+            // Honor TMPDIR unless it is too long for the socket path limit.
+            let temp = std::env::temp_dir();
+            if temp.as_os_str().as_bytes().len() > 32 {
+                PathBuf::from("/tmp")
+            } else {
+                temp
+            }
+        };
         #[cfg(not(unix))]
         let base = std::env::temp_dir();
         let root = base.join(format!(

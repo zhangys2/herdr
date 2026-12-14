@@ -24,10 +24,7 @@ fn unique_test_dir() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    PathBuf::from(format!(
-        "/tmp/herdr-server-test-{}-{nanos}",
-        std::process::id()
-    ))
+    support::test_temp_base().join(format!("herdr-server-test-{}-{nanos}", std::process::id()))
 }
 
 struct SpawnedHerdr {
