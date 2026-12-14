@@ -149,6 +149,340 @@ fn busy_children_is_get_only_after_agent_start_waits_for_shell_initialization() 
     cleanup_spawned_herdr(herdr, base);
 }
 
+/// Quotes a path for interpolation into a POSIX shell script.
+fn sh_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Paths the fake agent script and the test share.
+struct FakeVibe {
+    bin: PathBuf,
+    spawn_child: PathBuf,
+    release_child: PathBuf,
+    child_pid: PathBuf,
+}
+
+fn write_fake_vibe(base: &Path) -> FakeVibe {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fake = FakeVibe {
+        bin: base.join("bin"),
+        spawn_child: base.join("spawn-child"),
+        release_child: base.join("release-child"),
+        child_pid: base.join("child-pid"),
+    };
+    let fake_vibe = fake.bin.join("vibe");
+    fs::create_dir_all(&fake.bin).unwrap();
+    // Starts in session-0 and idles until it reads `/clear`. It then pauses
+    // briefly, because `agent new` only confirms a session change that lands
+    // after the prompt is acknowledged. If `spawn-child` exists it leaves a
+    // background child running until `release-child` appears (bounded to
+    // about a minute so a failed test cannot leak it forever) and records the
+    // child's pid, and finally reports the new session.
+    fs::write(
+        &fake_vibe,
+        format!(
+            "#!/bin/sh\n\
+             command -v sleep >/dev/null 2>&1 || {{ echo 'fake vibe: sleep not found on PATH' >&2; exit 127; }}\n\
+             herdr={herdr}\n\
+             cr=$(printf '\\r')\n\
+             export HERDR_AGENT=vibe\n\
+             \"$herdr\" pane report-agent \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --state idle --seq 1 >/dev/null\n\
+             \"$herdr\" pane report-agent-session \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --seq 2 --agent-session-id session-0 --session-start-source startup >/dev/null\n\
+             n=0\n\
+             while IFS= read -r line; do\n\
+             line=${{line%\"$cr\"}}\n\
+             case \"$line\" in /clear*) ;; *) continue ;; esac\n\
+             n=$((n+1))\n\
+             sleep 0.5\n\
+             if [ -e {spawn} ]; then\n\
+             ( i=0; while [ ! -e {release} ] && [ \"$i\" -lt 600 ]; do sleep 0.1; i=$((i+1)); done ) </dev/null >/dev/null 2>&1 &\n\
+             echo $! > {pid}\n\
+             fi\n\
+             \"$herdr\" pane report-agent-session \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --seq $((n+2)) --agent-session-id \"session-$n\" >/dev/null\n\
+             done\n",
+            herdr = sh_quote(Path::new(env!("CARGO_BIN_EXE_herdr"))),
+            spawn = sh_quote(&fake.spawn_child),
+            release = sh_quote(&fake.release_child),
+            pid = sh_quote(&fake.child_pid),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_vibe, fs::Permissions::from_mode(0o755)).unwrap();
+    fake
+}
+
+/// Owns everything the e2e test spawns, so a failed assertion cannot leak the
+/// server, the manual waiter, or the fake agent's background child.
+struct WaitChildrenE2e {
+    herdr: Option<SpawnedHerdr>,
+    base: PathBuf,
+    waiter: Option<std::process::Child>,
+    child_pid_file: PathBuf,
+    release_child: PathBuf,
+}
+
+impl Drop for WaitChildrenE2e {
+    fn drop(&mut self) {
+        if let Some(mut waiter) = self.waiter.take() {
+            let _ = waiter.kill();
+            let _ = waiter.wait();
+        }
+        // Let the fake agent's loop exit on its own, and kill it right away.
+        let _ = fs::write(&self.release_child, "");
+        if let Some(pid) = fs::read_to_string(&self.child_pid_file)
+            .ok()
+            .and_then(|text| text.trim().parse::<i32>().ok())
+            .filter(|pid| *pid > 1)
+        {
+            // SAFETY: plain signal to a pid this test's fake agent recorded.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        if let Some(herdr) = self.herdr.take() {
+            cleanup_spawned_herdr(herdr, self.base.clone());
+        }
+    }
+}
+
+/// Kills and reaps a child on drop, so a failed assertion or a deadline
+/// cannot leak a hung CLI process.
+struct KillOnDrop(Option<std::process::Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Runs the CLI as a child under a wall-clock deadline. On expiry the child is
+/// killed and reaped and the test fails with a clear message, instead of
+/// hanging in `Command::output()`.
+fn run_cli_json_with_deadline(
+    socket_path: &Path,
+    args: &[&str],
+    deadline: Duration,
+) -> serde_json::Value {
+    let child = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        .env("HERDR_SOCKET_PATH", socket_path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut guard = KillOnDrop(Some(child));
+    let finished = wait_until(deadline, Duration::from_millis(50), || {
+        guard.0.as_mut().unwrap().try_wait().unwrap().is_some()
+    });
+    assert!(
+        finished,
+        "`herdr {}` did not finish within {deadline:?}; killed it",
+        args.join(" ")
+    );
+    let output = guard.0.take().unwrap().wait_with_output().unwrap();
+    parse_cli_json_output(args, output)
+}
+
+/// Whether the process holds an open unix socket fd. `None` when /proc is not
+/// available (non-Linux), so callers can fall back to a time-based wait.
+fn process_holds_socket_fd(pid: u32) -> Option<bool> {
+    let entries = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    Some(entries.flatten().any(|entry| {
+        fs::read_link(entry.path())
+            .map(|target| target.to_string_lossy().starts_with("socket:"))
+            .unwrap_or(false)
+    }))
+}
+
+#[test]
+fn agent_new_then_wait_children_waits_for_child_and_does_not_hang_without_one() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let fake = write_fake_vibe(&base);
+    let inherited_path = std::env::var("PATH").unwrap_or_default();
+    let path_override = format!("{}:{inherited_path}", fake.bin.display());
+    let mut guard = WaitChildrenE2e {
+        herdr: None,
+        base: base.clone(),
+        waiter: None,
+        child_pid_file: fake.child_pid.clone(),
+        release_child: fake.release_child.clone(),
+    };
+    guard.herdr = Some(spawn_herdr_with_path(
+        &config_home,
+        &runtime_dir,
+        &socket_path,
+        Some(Path::new(&path_override)),
+    ));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "worker",
+            "--kind",
+            "vibe",
+            "--pane",
+            pane_id,
+            "--timeout",
+            "8000",
+        ],
+    );
+
+    // No children: wait --wait-children returns promptly after agent new.
+    let new = run_cli_json(
+        &socket_path,
+        &["agent", "new", "worker", "--timeout", "8000"],
+    );
+    assert_eq!(
+        new["result"]["agent"]["agent_session"]["value"],
+        "session-1"
+    );
+    // The CLI timeout is a generous 20 s; the wall-clock assertion is only a
+    // backstop well below it, so a loaded box does not flake.
+    let waited = run_cli_json_with_deadline(
+        &socket_path,
+        &[
+            "agent",
+            "wait",
+            "worker",
+            "--until",
+            "idle",
+            "--wait-children",
+            "--timeout",
+            "20000",
+        ],
+        Duration::from_secs(10),
+    );
+    assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
+    assert_eq!(waited["result"]["agent"]["busy_children"], 0, "{waited}");
+
+    // A child spawned by the new conversation keeps the wait open until it exits.
+    fs::write(&fake.spawn_child, "").unwrap();
+    let new = run_cli_json(
+        &socket_path,
+        &["agent", "new", "worker", "--timeout", "8000"],
+    );
+    assert_eq!(
+        new["result"]["agent"]["agent_session"]["value"],
+        "session-2"
+    );
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(100), || {
+            run_cli_json(&socket_path, &["agent", "get", "worker"])["result"]["agent"]
+                ["busy_children"]
+                .as_u64()
+                .is_some_and(|count| count > 0)
+        }),
+        "the fake agent's child was never counted as busy"
+    );
+    let assert_idle_with_busy_child = |when: &str| {
+        let agent = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+        assert_eq!(
+            agent["result"]["agent"]["agent_status"], "idle",
+            "{when}: {agent}"
+        );
+        assert!(
+            agent["result"]["agent"]["busy_children"]
+                .as_u64()
+                .is_some_and(|count| count > 0),
+            "{when}: expected busy children: {agent}"
+        );
+    };
+    assert_idle_with_busy_child("before waiting");
+
+    // Without --wait-children the idle agent matches while the child runs.
+    let control = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "wait",
+            "worker",
+            "--until",
+            "idle",
+            "--timeout",
+            "2000",
+        ],
+    );
+    assert_eq!(
+        control["result"]["agent"]["agent_status"], "idle",
+        "{control}"
+    );
+    // `busy_children` is only populated by `agent get`, so the control wait's
+    // snapshot cannot show it; the get above proved the child was busy and a
+    // wait without --wait-children matched anyway.
+
+    guard.waiter = Some(
+        Command::new(env!("CARGO_BIN_EXE_herdr"))
+            .env("HERDR_SOCKET_PATH", &socket_path)
+            .args([
+                "agent",
+                "wait",
+                "worker",
+                "--until",
+                "idle",
+                "--wait-children",
+                "--timeout",
+                "30000",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    // Prove the waiter reached the server before the child is released. The
+    // server exposes no waiter registry, so use the strongest evidence
+    // available from outside: the waiter process holds an open socket to the
+    // server (it connects only to send its wait request), and is still running
+    // after that. Without /proc, fall back to the time-based wait alone.
+    let waiter_pid = guard.waiter.as_ref().unwrap().id();
+    if process_holds_socket_fd(waiter_pid).is_some() {
+        assert!(
+            wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
+                process_holds_socket_fd(waiter_pid) == Some(true)
+            }),
+            "the waiter never connected to the server"
+        );
+    }
+    thread::sleep(Duration::from_millis(1500));
+    assert!(
+        guard.waiter.as_mut().unwrap().try_wait().unwrap().is_none(),
+        "wait --wait-children returned while the child was still running"
+    );
+    assert_idle_with_busy_child("after waiting 1.5s");
+
+    fs::write(&fake.release_child, "").unwrap();
+    let finished = wait_until(Duration::from_secs(10), Duration::from_millis(100), || {
+        guard.waiter.as_mut().unwrap().try_wait().unwrap().is_some()
+    });
+    if !finished {
+        let _ = guard.waiter.as_mut().unwrap().kill();
+    }
+    let output = guard.waiter.take().unwrap().wait_with_output().unwrap();
+    assert!(
+        finished && output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let waited: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
+    assert_eq!(waited["result"]["agent"]["busy_children"], 0, "{waited}");
+}
+
 #[test]
 fn agent_start_stops_retrying_when_the_pane_shell_stays_busy() {
     let base = unique_test_dir();
