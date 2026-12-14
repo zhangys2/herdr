@@ -527,10 +527,17 @@ fn reap_stale_ssh_config_dirs_once(base: &Path) {
 
 /// Removes `herdr-ssh-<pid>-<n>` directories directly under `base` that a
 /// crashed or killed herdr left behind. Only real directories (never
-/// symlinks) owned by the current user whose pid no longer exists are
-/// removed. A pid that was reused leaves the directory in place, which is safe.
+/// symlinks) owned by the current user whose pid no longer exists and whose
+/// mtime is older than [`SSH_CONFIG_DIR_MIN_AGE`] are removed. Liveness is
+/// checked again immediately before removal.
 ///
-/// Residual risk, accepted: the check is path based, so a directory swapped
+/// Residual risk, accepted: a dead pid can be reused and the new process can
+/// create or reuse a matching `herdr-ssh-<pid>-<n>` directory. The age guard
+/// and the re-check narrow that window to a directory that is old, owned by
+/// us, and whose pid is reused between the final liveness check and
+/// `remove_dir_all`; they do not close it.
+///
+/// Also accepted: the check is path based, so a directory swapped
 /// for a symlink between the metadata check and `remove_dir_all` is a TOCTOU
 /// window (`remove_dir_all` does not follow a symlink at the top level, and
 /// only entries owned by the current user are considered). A pid namespace
@@ -540,6 +547,8 @@ fn reap_stale_ssh_config_dirs_once(base: &Path) {
 /// base is scanned the same way.
 fn reap_stale_ssh_config_dirs(base: &Path) {
     use std::os::unix::fs::MetadataExt;
+
+    let now = std::time::SystemTime::now();
 
     let Ok(entries) = std::fs::read_dir(base) else {
         return;
@@ -558,11 +567,26 @@ fn reap_stale_ssh_config_dirs(base: &Path) {
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.is_dir() && metadata.uid() == euid {
-            let _ = std::fs::remove_dir_all(&path);
+        if !metadata.is_dir() || metadata.uid() != euid {
+            continue;
         }
+        // A recently created or modified directory may belong to a process
+        // that reused the pid; leave it alone. An unreadable or future mtime
+        // counts as recent.
+        let old_enough = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= SSH_CONFIG_DIR_MIN_AGE);
+        if !old_enough || !process_is_dead(pid) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
+
+/// Directories touched more recently than this are never reaped.
+const SSH_CONFIG_DIR_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub(crate) fn create_remote_ssh_config_file(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -774,6 +798,31 @@ mod tests {
         TempDirGuard(base)
     }
 
+    /// Backdates a directory's mtime so the reaper's age guard accepts it.
+    fn age_dir(path: &Path) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    #[test]
+    fn reaper_skips_recently_modified_dead_pid_dir() {
+        let guard = unique_reaper_base("recent");
+        let base = &guard.0;
+        let recent = base.join("herdr-ssh-2000000000-0");
+        let old = base.join("herdr-ssh-2000000000-1");
+        std::fs::create_dir(&recent).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        age_dir(&old);
+
+        reap_stale_ssh_config_dirs(base);
+
+        assert!(recent.exists(), "recent dir was reaped");
+        assert!(!old.exists(), "old dir was kept");
+    }
+
     #[test]
     fn reaper_removes_only_dead_pid_ssh_dirs() {
         let guard = unique_reaper_base("dead");
@@ -803,6 +852,10 @@ mod tests {
             std::fs::create_dir(dir).unwrap();
         }
         std::fs::write(stale.join("config"), b"x").unwrap();
+        age_dir(&stale);
+        for dir in [&live, &live_foreign] {
+            age_dir(dir);
+        }
         std::fs::write(&plain_file, b"x").unwrap();
         std::os::unix::fs::symlink(&link_target, &symlink).unwrap();
 
@@ -825,6 +878,7 @@ mod tests {
         let second = base.join("herdr-ssh-2000000000-1");
 
         std::fs::create_dir(&first).unwrap();
+        age_dir(&first);
         reap_stale_ssh_config_dirs_once(base);
         assert!(!first.exists());
 
