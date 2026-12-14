@@ -1588,7 +1588,7 @@ mod tests {
         #[cfg(unix)]
         {
             let _ = name;
-            crate::short_test_temp_base().join(filename)
+            crate::test_temp::test_temp_base().join(filename)
         }
         #[cfg(windows)]
         {
