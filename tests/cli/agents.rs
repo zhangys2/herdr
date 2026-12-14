@@ -246,6 +246,59 @@ impl Drop for WaitChildrenE2e {
     }
 }
 
+/// Kills and reaps a child on drop, so a failed assertion or a deadline
+/// cannot leak a hung CLI process.
+struct KillOnDrop(Option<std::process::Child>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Runs the CLI as a child under a wall-clock deadline. On expiry the child is
+/// killed and reaped and the test fails with a clear message, instead of
+/// hanging in `Command::output()`.
+fn run_cli_json_with_deadline(
+    socket_path: &Path,
+    args: &[&str],
+    deadline: Duration,
+) -> serde_json::Value {
+    let child = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        .env("HERDR_SOCKET_PATH", socket_path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut guard = KillOnDrop(Some(child));
+    let finished = wait_until(deadline, Duration::from_millis(50), || {
+        guard.0.as_mut().unwrap().try_wait().unwrap().is_some()
+    });
+    assert!(
+        finished,
+        "`herdr {}` did not finish within {deadline:?}; killed it",
+        args.join(" ")
+    );
+    let output = guard.0.take().unwrap().wait_with_output().unwrap();
+    parse_cli_json_output(args, output)
+}
+
+/// Whether the process holds an open unix socket fd. `None` when /proc is not
+/// available (non-Linux), so callers can fall back to a time-based wait.
+fn process_holds_socket_fd(pid: u32) -> Option<bool> {
+    let entries = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    Some(entries.flatten().any(|entry| {
+        fs::read_link(entry.path())
+            .map(|target| target.to_string_lossy().starts_with("socket:"))
+            .unwrap_or(false)
+    }))
+}
+
 #[test]
 fn agent_new_then_wait_children_waits_for_child_and_does_not_hang_without_one() {
     let base = unique_test_dir();
@@ -300,8 +353,7 @@ fn agent_new_then_wait_children_waits_for_child_and_does_not_hang_without_one() 
     );
     // The CLI timeout is a generous 20 s; the wall-clock assertion is only a
     // backstop well below it, so a loaded box does not flake.
-    let started = Instant::now();
-    let waited = run_cli_json(
+    let waited = run_cli_json_with_deadline(
         &socket_path,
         &[
             "agent",
@@ -313,10 +365,7 @@ fn agent_new_then_wait_children_waits_for_child_and_does_not_hang_without_one() 
             "--timeout",
             "20000",
         ],
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "wait --wait-children hung without children"
+        Duration::from_secs(10),
     );
     assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
     assert_eq!(waited["result"]["agent"]["busy_children"], 0, "{waited}");
@@ -395,6 +444,20 @@ fn agent_new_then_wait_children_waits_for_child_and_does_not_hang_without_one() 
             .spawn()
             .unwrap(),
     );
+    // Prove the waiter reached the server before the child is released. The
+    // server exposes no waiter registry, so use the strongest evidence
+    // available from outside: the waiter process holds an open socket to the
+    // server (it connects only to send its wait request), and is still running
+    // after that. Without /proc, fall back to the time-based wait alone.
+    let waiter_pid = guard.waiter.as_ref().unwrap().id();
+    if process_holds_socket_fd(waiter_pid).is_some() {
+        assert!(
+            wait_until(Duration::from_secs(10), Duration::from_millis(20), || {
+                process_holds_socket_fd(waiter_pid) == Some(true)
+            }),
+            "the waiter never connected to the server"
+        );
+    }
     thread::sleep(Duration::from_millis(1500));
     assert!(
         guard.waiter.as_mut().unwrap().try_wait().unwrap().is_none(),
