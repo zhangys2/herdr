@@ -132,6 +132,8 @@ pub(super) fn wait_for_output(
     }
 }
 
+const CHILD_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub(super) fn wait_for_agent(
     request_id: String,
     params: crate::api::schema::AgentWaitParams,
@@ -145,7 +147,13 @@ pub(super) fn wait_for_agent(
         .timeout_ms
         .and_then(|ms| started.checked_add(std::time::Duration::from_millis(ms)));
     let last_event_sequence = event_hub.current_sequence();
-    let initial = match agent_get(&request_id, &params.target, api_tx, None) {
+    let initial = match agent_get_children(
+        &request_id,
+        &params.target,
+        api_tx,
+        None,
+        params.wait_children,
+    ) {
         Ok(agent) => agent,
         Err(response) => {
             return serde_json::to_string(&response)
@@ -154,7 +162,7 @@ pub(super) fn wait_for_agent(
         }
     };
     let until = agent_wait_statuses(params.until);
-    if agent_wait_matches(&initial, &until, None) {
+    if agent_wait_matches_with_children(&initial, &until, None, params.wait_children) {
         return agent_wait_success(request_id, initial).map(Some);
     }
 
@@ -164,6 +172,7 @@ pub(super) fn wait_for_agent(
             target: params.target,
             until,
             deadline,
+            wait_children: params.wait_children,
             initial,
             last_event_sequence,
             after_state_change_seq: None,
@@ -233,7 +242,7 @@ pub(super) fn agent_new(
     let submitted = match agent_from_response(&request_id, &response) {
         Ok(agent) => agent,
         Err(error) if matches!(error.error.code.as_str(), "timeout" | "server_unavailable") => {
-            match agent_get_with_grace(&request_id, &target, api_tx) {
+            match agent_get_with_grace(&request_id, &target, api_tx, false) {
                 Ok(current)
                     if agent_wait_identity_matches(
                         &current,
@@ -378,6 +387,7 @@ fn wait_for_agent_new(
             target,
             until: Vec::new(),
             deadline,
+            wait_children: false,
             initial: current.clone(),
             last_event_sequence,
             after_state_change_seq: None,
@@ -493,6 +503,7 @@ pub(super) fn prompt_agent(
                 target: target.clone(),
                 until: prompt_activity_statuses(),
                 deadline: activity_deadline,
+                wait_children: false,
                 initial,
                 last_event_sequence,
                 after_state_change_seq: Some(prompt_state_change_seq),
@@ -521,6 +532,7 @@ pub(super) fn prompt_agent(
             target,
             until,
             deadline,
+            wait_children: false,
             initial,
             last_event_sequence,
             after_state_change_seq: None,
@@ -564,6 +576,7 @@ struct ResolvedAgentWait {
     target: String,
     until: Vec<crate::api::schema::AgentStatus>,
     deadline: Option<std::time::Instant>,
+    wait_children: bool,
     initial: crate::api::schema::AgentInfo,
     last_event_sequence: u64,
     after_state_change_seq: Option<u64>,
@@ -656,11 +669,18 @@ fn wait_for_resolved_agent(
             return Ok(ProbeOutcome::Continue(agent));
         }
         if let Some(status) = matched_event_status {
-            let mut matched = agent;
+            let mut matched = agent.clone();
             matched.agent_status = status;
-            return Ok(ProbeOutcome::Matched(matched));
+            if agent_wait_children_settled(&matched, wait.wait_children) {
+                return Ok(ProbeOutcome::Matched(matched));
+            }
         }
-        if agent_wait_matches(&agent, &wait.until, wait.after_state_change_seq) {
+        if agent_wait_matches_with_children(
+            &agent,
+            &wait.until,
+            wait.after_state_change_seq,
+            wait.wait_children,
+        ) {
             return Ok(ProbeOutcome::Matched(agent));
         }
         Ok(ProbeOutcome::Continue(agent))
@@ -681,6 +701,7 @@ fn wait_for_resolved_agent(
     let mut should_probe = is_agent_new;
     let mut next_agent_new_probe = std::time::Instant::now();
     let mut settlement_deadline = None;
+    let mut last_child_probe = std::time::Instant::now();
 
     loop {
         if should_stop_connection(stream, running)? {
@@ -706,7 +727,20 @@ fn wait_for_resolved_agent(
                             {
                                 let mut matched = wait.initial.clone();
                                 matched.agent_status = status;
-                                return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                                if agent_wait_children_settled(&matched, wait.wait_children) {
+                                    return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
+                                }
+                                if wait.wait_children
+                                    && matches!(
+                                        status,
+                                        crate::api::schema::AgentStatus::Idle
+                                            | crate::api::schema::AgentStatus::Done
+                                    )
+                                {
+                                    matched_event_status = Some(status);
+                                    should_probe = true;
+                                    continue;
+                                }
                             }
                         }
                         return agent_wait_not_running(request_id)
@@ -764,6 +798,10 @@ fn wait_for_resolved_agent(
         }
 
         let now = std::time::Instant::now();
+        // A child process exiting raises no pane event, so poll for it.
+        if wait.wait_children && last_child_probe.elapsed() >= CHILD_PROBE_INTERVAL {
+            should_probe = true;
+        }
         if is_agent_new
             && (now >= next_agent_new_probe
                 || settlement_deadline.is_some_and(|cutoff| now >= cutoff))
@@ -771,7 +809,14 @@ fn wait_for_resolved_agent(
             should_probe = true;
         }
         if should_probe {
-            match agent_get(&request_id, &wait.target, api_tx, deadline) {
+            last_child_probe = std::time::Instant::now();
+            match agent_get_children(
+                &request_id,
+                &wait.target,
+                api_tx,
+                deadline,
+                wait.wait_children,
+            ) {
                 Ok(agent) => {
                     let now = std::time::Instant::now();
                     if is_agent_new
@@ -831,7 +876,7 @@ fn wait_for_resolved_agent(
         }
 
         if deadline.is_some_and(|cutoff| std::time::Instant::now() >= cutoff) {
-            match agent_get_with_grace(&request_id, &wait.target, api_tx) {
+            match agent_get_with_grace(&request_id, &wait.target, api_tx, wait.wait_children) {
                 Ok(final_agent) => {
                     match evaluate(
                         &request_id,
@@ -939,17 +984,47 @@ fn agent_wait_matches(
         && after_state_change_seq.is_none_or(|baseline| agent.state_change_seq > baseline)
 }
 
+fn agent_wait_matches_with_children(
+    agent: &crate::api::schema::AgentInfo,
+    until: &[crate::api::schema::AgentStatus],
+    after_state_change_seq: Option<u64>,
+    wait_children: bool,
+) -> bool {
+    agent_wait_matches(agent, until, after_state_change_seq)
+        && agent_wait_children_settled(agent, wait_children)
+}
+
+fn agent_wait_children_settled(agent: &crate::api::schema::AgentInfo, wait_children: bool) -> bool {
+    !wait_children
+        || !matches!(
+            agent.agent_status,
+            crate::api::schema::AgentStatus::Idle | crate::api::schema::AgentStatus::Done
+        )
+        || agent.busy_children.unwrap_or(0) == 0
+}
+
 fn agent_get(
     request_id: &str,
     target: &str,
     api_tx: &ApiRequestSender,
     deadline: Option<std::time::Instant>,
 ) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
+    agent_get_children(request_id, target, api_tx, deadline, false)
+}
+
+fn agent_get_children(
+    request_id: &str,
+    target: &str,
+    api_tx: &ApiRequestSender,
+    deadline: Option<std::time::Instant>,
+    with_children: bool,
+) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
     let request = Request {
         id: format!("{request_id}:agent"),
         method: Method::AgentGet(crate::api::schema::AgentTarget {
             target: target.to_string(),
-            metadata_only: true,
+            // Child counts are only filled in for a full lookup.
+            metadata_only: !with_children,
         }),
     };
     agent_from_response(request_id, &dispatch_agent_probe(request, api_tx, deadline))
@@ -1005,6 +1080,7 @@ fn agent_get_with_grace(
     request_id: &str,
     target: &str,
     api_tx: &ApiRequestSender,
+    with_children: bool,
 ) -> Result<crate::api::schema::AgentInfo, ErrorResponse> {
     let Some(deadline) =
         std::time::Instant::now().checked_add(std::time::Duration::from_millis(250))
@@ -1017,7 +1093,7 @@ fn agent_get_with_grace(
             },
         });
     };
-    agent_get(request_id, target, api_tx, Some(deadline))
+    agent_get_children(request_id, target, api_tx, Some(deadline), with_children)
 }
 
 fn agent_new_final_read_unavailable(
@@ -1728,6 +1804,7 @@ mod tests {
                 target: "reviewer".into(),
                 until: vec![crate::api::schema::AgentStatus::Idle],
                 timeout_ms: Some(300),
+                wait_children: false,
             },
             &mut server,
             &api_tx,
@@ -2009,6 +2086,7 @@ mod tests {
                 target: "reviewer".into(),
                 until: vec![crate::api::schema::AgentStatus::Idle],
                 timeout_ms: Some(0),
+                wait_children: false,
             },
             &mut server,
             &api_tx,
@@ -2070,6 +2148,7 @@ mod tests {
                 target: "reviewer".into(),
                 until: vec![crate::api::schema::AgentStatus::Idle],
                 timeout_ms: Some(200),
+                wait_children: false,
             },
             &mut server,
             &api_tx,
@@ -2274,5 +2353,59 @@ mod tests {
         assert_eq!(mutations, 1);
         drop(client);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn agent_wait_children_requires_zero_for_idle_and_done_but_not_blocked() {
+        fn info(
+            status: crate::api::schema::AgentStatus,
+            busy_children: Option<u32>,
+        ) -> crate::api::schema::AgentInfo {
+            let mut value = serde_json::json!({"terminal_id":"term","agent_status":status,"workspace_id":"w","tab_id":"t","pane_id":"p","focused":false,"revision":0});
+            if let Some(count) = busy_children {
+                value["busy_children"] = serde_json::json!(count);
+            }
+            serde_json::from_value(value).unwrap()
+        }
+        let until = agent_wait_statuses(Vec::new());
+        for status in [
+            crate::api::schema::AgentStatus::Idle,
+            crate::api::schema::AgentStatus::Done,
+        ] {
+            for (busy_children, expected) in [(Some(2), false), (Some(0), true), (None, true)] {
+                assert_eq!(
+                    agent_wait_matches_with_children(
+                        &info(status, busy_children),
+                        &until,
+                        None,
+                        true
+                    ),
+                    expected
+                );
+            }
+        }
+        assert!(agent_wait_matches_with_children(
+            &info(crate::api::schema::AgentStatus::Blocked, Some(4)),
+            &until,
+            None,
+            true
+        ));
+    }
+
+    #[test]
+    fn agent_wait_asks_for_child_counts_only_when_waiting_on_children() {
+        for (with_children, metadata_only) in [(true, false), (false, true)] {
+            let (api_tx, mut api_rx) = tokio::sync::mpsc::unbounded_channel();
+            let app = std::thread::spawn(move || {
+                let message: crate::api::ApiRequestMessage = api_rx.blocking_recv().unwrap();
+                let Method::AgentGet(target) = message.request.method else {
+                    panic!("expected agent.get");
+                };
+                message.respond_to.send(String::new()).unwrap();
+                target.metadata_only
+            });
+            let _ = agent_get_children("wait", "agent", &api_tx, None, with_children);
+            assert_eq!(app.join().unwrap(), metadata_only);
+        }
     }
 }
