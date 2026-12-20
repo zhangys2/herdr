@@ -284,6 +284,9 @@ pub struct AgentInfo {
     pub completion_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Whether the reported `cwd` currently exists as a directory on disk.
+    #[serde(default)]
+    pub cwd_exists: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_cwd: Option<String>,
     /// Running processes in the pane's session other than its shell and the

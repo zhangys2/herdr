@@ -1,10 +1,24 @@
-pub(super) fn tab_attention_priority(state: crate::detect::AgentState, seen: bool) -> u8 {
-    match (state, seen) {
-        (crate::detect::AgentState::Blocked, _) => 4,
-        (crate::detect::AgentState::Idle, false) => 3,
-        (crate::detect::AgentState::Working, _) => 2,
-        (crate::detect::AgentState::Idle, true) => 1,
-        (crate::detect::AgentState::Unknown, _) => 0,
+pub(super) fn agent_status_priority(status: crate::api::schema::AgentStatus) -> u8 {
+    use crate::api::schema::AgentStatus;
+    match status {
+        AgentStatus::Blocked => 5,
+        AgentStatus::Done => 4,
+        AgentStatus::Working => 3,
+        AgentStatus::Exited => 2,
+        AgentStatus::Idle => 1,
+        AgentStatus::Unknown => 0,
+    }
+}
+
+pub(super) fn agent_status_with_exit(
+    state: crate::detect::AgentState,
+    seen: bool,
+    exited: bool,
+) -> crate::api::schema::AgentStatus {
+    if exited {
+        crate::api::schema::AgentStatus::Exited
+    } else {
+        pane_agent_status(state, seen)
     }
 }
 
@@ -104,6 +118,21 @@ pub(super) fn pane_agent_status(
         (crate::detect::AgentState::Blocked, _) => crate::api::schema::AgentStatus::Blocked,
         (crate::detect::AgentState::Unknown, _) => crate::api::schema::AgentStatus::Unknown,
     }
+}
+
+pub(super) fn terminal_agent_status(
+    terminal: &crate::terminal::TerminalState,
+    seen: bool,
+) -> crate::api::schema::AgentStatus {
+    agent_status_with_exit(terminal.state, seen, terminal.agent_exited())
+}
+
+pub(super) fn aggregate_agent_status(
+    statuses: impl Iterator<Item = crate::api::schema::AgentStatus>,
+) -> crate::api::schema::AgentStatus {
+    statuses
+        .max_by_key(|status| agent_status_priority(*status))
+        .unwrap_or(crate::api::schema::AgentStatus::Unknown)
 }
 
 pub(super) fn read_terminal_snapshot(
@@ -276,6 +305,34 @@ pub(super) fn normalize_metadata_tokens(
             Ok((key, value))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+    use crate::api::schema::AgentStatus;
+
+    #[test]
+    fn aggregate_agent_status_prioritizes_attention_then_exited() {
+        assert_eq!(
+            aggregate_agent_status(std::iter::empty()),
+            AgentStatus::Unknown
+        );
+        assert_eq!(
+            aggregate_agent_status(
+                [AgentStatus::Unknown, AgentStatus::Exited, AgentStatus::Idle].into_iter()
+            ),
+            AgentStatus::Exited
+        );
+        assert_eq!(
+            aggregate_agent_status([AgentStatus::Exited, AgentStatus::Working].into_iter()),
+            AgentStatus::Working
+        );
+        assert_eq!(
+            aggregate_agent_status([AgentStatus::Working, AgentStatus::Done].into_iter()),
+            AgentStatus::Done
+        );
+    }
 }
 
 #[cfg(test)]

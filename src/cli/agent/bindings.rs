@@ -20,6 +20,7 @@ const STATUSES: &[Choice<AgentStatus>] = &[
     Choice::new("blocked", AgentStatus::Blocked),
     Choice::new("done", AgentStatus::Done),
     Choice::new("unknown", AgentStatus::Unknown),
+    Choice::new("exited", AgentStatus::Exited),
 ];
 const EXPLAIN_FORMATS: &[Choice<bool>] = &[Choice::new("text", false), Choice::new("json", true)];
 
@@ -279,7 +280,7 @@ pub(crate) fn command() -> Command {
             .group(ArgGroup::new("rename").args(["name", "clear"]).required(true)))
         .subcommand(leaf("wait", AgentWaitProjection::arguments(), "Wait until an agent reaches one of the requested states")
             .override_usage("herdr agent wait <TARGET> [OPTIONS]")
-            .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely. With --wait-children, idle and done also wait for active child processes to exit; blocked still returns immediately."))
+            .after_help("Without --until, matches idle, done, or blocked. Use --until unknown or --until exited explicitly when needed. Without --timeout, waits indefinitely. With --wait-children, idle and done also wait for active child processes to exit; blocked still returns immediately."))
         .subcommand(leaf("prompt", AgentPromptProjection::arguments(), "Submit a prompt to an agent")
             .args(AgentPromptWaitProjection::arguments().into_iter().map(|arg| arg.requires("wait")))
             .override_usage("herdr agent prompt <TARGET> <TEXT> [OPTIONS]")

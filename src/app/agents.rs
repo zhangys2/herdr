@@ -193,6 +193,21 @@ impl App {
         if terminal.is_agent_terminal() || terminal.managed_agent_kind().is_some() {
             return Err(AgentStartError::TargetBusy(params.pane_id));
         }
+        let cwd = self
+            .pane_cwd(ws_idx, pane_id)
+            .or_else(|| {
+                self.state
+                    .terminals
+                    .get(&terminal_id)
+                    .map(|terminal| terminal.cwd.clone())
+            })
+            .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
+        if !cwd.is_dir() {
+            return Err(AgentStartError::CwdMissing {
+                pane: params.pane_id,
+                cwd: cwd.display().to_string(),
+            });
+        }
         let runtime = self
             .terminal_runtimes
             .get(&terminal_id)
@@ -273,6 +288,12 @@ impl App {
             AgentStartError::TargetUnavailable(target) => crate::api::schema::ErrorBody {
                 code: "agent_pane_unavailable".into(),
                 message: format!("agent target pane {target} has no live terminal"),
+            },
+            AgentStartError::CwdMissing { pane, cwd } => crate::api::schema::ErrorBody {
+                code: "agent_cwd_missing".into(),
+                message: format!(
+                    "agent target pane {pane} cwd {cwd} does not exist; restore the directory or start the agent in a pane with an existing working directory"
+                ),
             },
             AgentStartError::InputFailed(message) => crate::api::schema::ErrorBody {
                 code: "agent_start_input_failed".into(),
@@ -407,6 +428,7 @@ impl App {
             state_change_seq: terminal.last_agent_state_change_seq.unwrap_or(0),
             completion_seq: terminal.last_agent_completion_seq,
             cwd: pane.cwd,
+            cwd_exists: pane.cwd_exists,
             foreground_cwd: pane.foreground_cwd,
             busy_children: None,
             revision: pane.revision,
@@ -466,6 +488,10 @@ pub(super) enum AgentStartError {
     TargetNotFound(String),
     TargetBusy(String),
     TargetUnavailable(String),
+    CwdMissing {
+        pane: String,
+        cwd: String,
+    },
     InputFailed(String),
     DuplicateName {
         name: String,

@@ -162,6 +162,7 @@ pub struct TerminalState {
     pub launch_argv: Option<Vec<String>>,
     pub respawn_shell_on_exit: bool,
     recent_agent_process_exit: Option<RecentAgentProcessExit>,
+    agent_exited: bool,
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
     pub restore_error: Option<String>,
@@ -206,6 +207,7 @@ impl TerminalState {
             launch_argv: None,
             respawn_shell_on_exit: false,
             recent_agent_process_exit: None,
+            agent_exited: false,
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,
             restore_error: None,
@@ -270,6 +272,7 @@ impl TerminalState {
         self.detected_agent = crate::detect::parse_agent_label(&snapshot.authority.agent_label);
         self.state = snapshot.authority.state;
         self.hook_authority = Some(snapshot.authority);
+        self.agent_exited = false;
         self.agent_process_acquisition_pending = snapshot.acquisition_pending;
     }
 
@@ -452,6 +455,7 @@ impl TerminalState {
             }
             self.program_status = Some(status);
             self.program_status_observed_at = Some(observed_at);
+            self.agent_exited = false;
         } else {
             self.reset_program_status_at(observed_at);
         }
@@ -498,6 +502,9 @@ impl TerminalState {
         {
             return None;
         }
+        if self.program_status_active() {
+            self.agent_exited = true;
+        }
         if let Some(agent) = self
             .effective_known_agent()
             .filter(|_| self.program_status_active())
@@ -536,6 +543,12 @@ impl TerminalState {
         let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
         let previous_detected_agent = self.detected_agent;
         let previous_session = self.current_session_identity_for_persistence();
+        let had_agent = previous_agent_label.is_some()
+            || previous_known_agent.is_some()
+            || self.agent_name.is_some()
+            || previous_detected_agent.is_some()
+            || self.hook_authority.is_some()
+            || self.program_status_active();
         let program_exited = process_exited && self.program_status_active();
         if program_exited {
             self.reset_program_status_at(now);
@@ -553,6 +566,9 @@ impl TerminalState {
             && !newer_custom_authority
             && (previous_agent_label.is_some() || self.agent_name.is_some());
         if self.should_ignore_detected_state_under_full_lifecycle_hook(agent, process_exited) {
+            if !process_exited && agent.is_some() {
+                self.agent_exited = false;
+            }
             if self
                 .hook_authority
                 .as_ref()
@@ -614,6 +630,13 @@ impl TerminalState {
         self.fallback_state = fallback_state;
         self.fallback_visible_blocker = visible_blocker && fallback_state == AgentState::Blocked;
         self.fallback_observed_at = Some(now);
+        if process_exited {
+            if had_agent {
+                self.agent_exited = true;
+            }
+        } else if agent.is_some() {
+            self.agent_exited = false;
+        }
         if process_exited {
             if let Some(agent) = agent {
                 self.recent_agent_process_exit = Some(RecentAgentProcessExit {
@@ -980,6 +1003,7 @@ impl TerminalState {
             }
         }
         self.persisted_agent_session = None;
+        self.agent_exited = false;
         self.hook_authority = Some(HookAuthority {
             source,
             agent_label,
@@ -2061,6 +2085,9 @@ impl TerminalState {
         if !preserve_foreign_persisted_session {
             self.persisted_agent_session = None;
         }
+        if !process_owns_agent {
+            self.agent_exited = true;
+        }
         let current_session = self.current_session_identity_for_persistence();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
@@ -2115,6 +2142,7 @@ impl TerminalState {
         self.set_reported_resume(None);
         self.reset_process_detection();
         self.clear_agent_name();
+        self.agent_exited = true;
         let current_session = self.current_session_identity_for_persistence();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
@@ -2393,6 +2421,7 @@ impl TerminalState {
         timeout: Duration,
     ) {
         self.codex_prompt_ready = false;
+        self.agent_exited = false;
         self.set_agent_name(name);
         self.agent_process_acquisition_pending = true;
         self.agent_name_owner = Some(AgentNameOwner {
@@ -2548,6 +2577,7 @@ impl TerminalState {
     }
 
     pub fn restore_managed_agent(&mut self, name: String, kind: Agent) {
+        self.agent_exited = false;
         self.set_agent_name(name);
         self.agent_name_owner = Some(AgentNameOwner {
             agent_label: crate::detect::agent_label(kind).to_string(),
@@ -2575,6 +2605,7 @@ impl TerminalState {
     }
 
     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
+        self.agent_exited = false;
         self.reset_program_status_at(Instant::now());
         self.reset_process_detection();
         self.hook_authority = None;
@@ -2595,6 +2626,10 @@ impl TerminalState {
 
     pub fn is_agent_terminal(&self) -> bool {
         self.agent_name.is_some() || self.effective_agent_label().is_some()
+    }
+
+    pub fn agent_exited(&self) -> bool {
+        self.agent_exited
     }
 
     fn reconcile_agent_name_owner(
@@ -6670,12 +6705,23 @@ mod tests {
         });
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
         terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Codex),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            Instant::now(),
+        );
+        assert!(terminal.agent_exited());
 
         terminal.record_agent_state_change(1);
         assert!(terminal.last_agent_state_change_at.is_some());
 
         terminal.clear_agent_runtime_identity_after_respawn();
 
+        assert!(!terminal.agent_exited());
         assert_eq!(terminal.state, AgentState::Unknown);
         assert_eq!(terminal.last_agent_state_change_at, None);
         assert!(terminal.detected_agent.is_none());
@@ -6716,6 +6762,114 @@ mod tests {
 
         assert!(!terminal
             .agent_process_exited_within(now + Duration::from_secs(4), Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn agent_exited_tracks_process_exit_until_a_new_agent_is_live() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        assert!(!terminal.agent_exited());
+
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+        assert!(!terminal.agent_exited());
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            now,
+        );
+        assert!(terminal.agent_exited());
+
+        terminal.set_detected_state_with_screen_signals_at(
+            None,
+            AgentState::Unknown,
+            false,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(1),
+        );
+        assert!(
+            terminal.agent_exited(),
+            "pane shell after agent exit remains exited"
+        );
+
+        terminal.set_detected_agent_process_at(Agent::Pi, now + Duration::from_millis(2));
+        assert!(!terminal.agent_exited());
+
+        terminal.set_hook_authority(
+            "custom:agent".into(),
+            "custom-agent".into(),
+            AgentState::Working,
+            None,
+            Some(1),
+        );
+        let release = terminal
+            .release_agent_with_mutation("custom:agent", "custom-agent", Some(2))
+            .expect("custom agent release");
+        assert!(release.agent_released);
+        assert!(terminal.agent_exited());
+    }
+
+    #[test]
+    fn stale_pre_release_detection_does_not_clear_agent_exited() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+        terminal.set_hook_authority_with_session_ref(
+            "herdr:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            crate::agent_resume::AgentSessionRef::id("pi-session"),
+            Some(1),
+        );
+        let exit_at = now + Duration::from_secs(1);
+        let exit = terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            exit_at,
+        );
+        assert!(exit.agent_released);
+        assert!(terminal.agent_exited());
+
+        terminal.set_detected_agent_process_at(Agent::Pi, now);
+        assert!(
+            terminal.agent_exited(),
+            "stale process detection must not clear exited"
+        );
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            exit_at,
+        );
+        assert!(
+            terminal.agent_exited(),
+            "stale screen detection must not clear exited"
+        );
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            exit_at + Duration::from_millis(1),
+        );
+        assert!(!terminal.agent_exited());
     }
 
     #[test]

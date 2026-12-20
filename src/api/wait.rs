@@ -165,6 +165,11 @@ pub(super) fn wait_for_agent(
     if agent_wait_matches_with_children(&initial, &until, None, params.wait_children) {
         return agent_wait_success(request_id, initial).map(Some);
     }
+    if initial.agent_status == crate::api::schema::AgentStatus::Exited
+        && !until.contains(&crate::api::schema::AgentStatus::Exited)
+    {
+        return agent_wait_not_running(request_id).map(Some);
+    }
 
     match wait_for_resolved_agent(
         request_id.clone(),
@@ -665,8 +670,22 @@ fn wait_for_resolved_agent(
                         )?));
                     }
                 }
+                crate::api::schema::AgentStatus::Exited => {
+                    return Ok(ProbeOutcome::Response(agent_wait_not_running(
+                        request_id.to_owned(),
+                    )?));
+                }
             }
             return Ok(ProbeOutcome::Continue(agent));
+        }
+        if agent.agent_status == crate::api::schema::AgentStatus::Exited
+            && !wait
+                .until
+                .contains(&crate::api::schema::AgentStatus::Exited)
+        {
+            return Ok(ProbeOutcome::Response(agent_wait_not_running(
+                request_id.to_owned(),
+            )?));
         }
         if let Some(status) = matched_event_status {
             let mut matched = agent.clone();
@@ -2104,6 +2123,75 @@ mod tests {
         assert_eq!(responder.join().unwrap(), 1);
         drop(client);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn agent_wait_release_reports_exited_only_when_requested() {
+        fn run(until: Vec<crate::api::schema::AgentStatus>) -> String {
+            let (path, client, mut server) = r4_wait_socket_pair();
+            let (api_tx, mut api_rx) =
+                tokio::sync::mpsc::unbounded_channel::<crate::api::ApiRequestMessage>();
+            let event_hub = EventHub::default();
+            let responder_hub = event_hub.clone();
+            let responder = std::thread::spawn(move || {
+                while let Some(message) = api_rx.blocking_recv() {
+                    assert!(matches!(message.request.method, Method::AgentGet(_)));
+                    let response = serde_json::to_string(&SuccessResponse {
+                        id: message.request.id,
+                        result: ResponseResult::AgentInfo {
+                            agent: r4_agent(
+                                crate::api::schema::AgentStatus::Working,
+                                Some("session"),
+                            ),
+                        },
+                    })
+                    .unwrap();
+                    let _ = message.respond_to.send(response);
+                    responder_hub.push(EventEnvelope {
+                        event: EventKind::PaneAgentDetected,
+                        data: EventData::PaneAgentDetected {
+                            pane_id: "pane".into(),
+                            workspace_id: "workspace".into(),
+                            agent: Some("vibe".into()),
+                            released: true,
+                            final_status: Some(crate::api::schema::AgentStatus::Exited),
+                        },
+                    });
+                }
+            });
+            let running = Arc::new(AtomicBool::new(true));
+            let response = wait_for_agent(
+                "wait".into(),
+                crate::api::schema::AgentWaitParams {
+                    target: "reviewer".into(),
+                    until,
+                    timeout_ms: Some(500),
+                    wait_children: false,
+                },
+                &mut server,
+                &api_tx,
+                &event_hub,
+                &running,
+            )
+            .unwrap()
+            .unwrap();
+            drop(api_tx);
+            responder.join().unwrap();
+            drop(client);
+            std::fs::remove_file(path).unwrap();
+            response
+        }
+
+        let default = run(Vec::new());
+        let error: ErrorResponse = serde_json::from_str(&default).unwrap();
+        assert_eq!(error.error.code, "agent_not_running");
+
+        let requested = run(vec![crate::api::schema::AgentStatus::Exited]);
+        let success: SuccessResponse = serde_json::from_str(&requested).unwrap();
+        let ResponseResult::AgentInfo { agent } = success.result else {
+            panic!("expected exited agent match");
+        };
+        assert_eq!(agent.agent_status, crate::api::schema::AgentStatus::Exited);
     }
 
     #[test]

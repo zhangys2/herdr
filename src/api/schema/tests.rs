@@ -184,6 +184,38 @@ fn agent_info_busy_children_is_optional_on_the_wire() {
 }
 
 #[test]
+fn agent_info_cwd_exists_defaults_and_exited_status_round_trips() {
+    let legacy: AgentInfo = serde_json::from_value(serde_json::json!({
+        "terminal_id": "term",
+        "agent_status": "exited",
+        "workspace_id": "w1",
+        "tab_id": "w1:t1",
+        "pane_id": "w1:p1",
+        "focused": false,
+        "revision": 0
+    }))
+    .unwrap();
+    assert!(!legacy.cwd_exists);
+    assert_eq!(legacy.agent_status, AgentStatus::Exited);
+
+    let with_cwd: AgentInfo = serde_json::from_value(serde_json::json!({
+        "terminal_id": "term",
+        "agent_status": "exited",
+        "workspace_id": "w1",
+        "tab_id": "w1:t1",
+        "pane_id": "w1:p1",
+        "focused": false,
+        "cwd": "/missing",
+        "cwd_exists": false,
+        "revision": 0
+    }))
+    .unwrap();
+    let json = serde_json::to_value(&with_cwd).unwrap();
+    assert_eq!(json["cwd_exists"], false);
+    assert_eq!(json["agent_status"], "exited");
+}
+
+#[test]
 fn agent_new_request_round_trips_as_a_json_api_method() {
     let request = Request {
         id: "new".into(),
@@ -891,6 +923,7 @@ fn worktree_request_and_response_round_trip() {
                 tab_id: "w_1:1".into(),
                 focused: true,
                 cwd: Some("/worktrees/herdr/worktree-api".into()),
+                cwd_exists: false,
                 foreground_cwd: None,
                 restore_error: None,
                 label: None,
@@ -1320,6 +1353,7 @@ fn create_response_round_trips_with_root_pane() {
                 tab_id: "w_1:2".into(),
                 focused: false,
                 cwd: Some("/tmp/review".into()),
+                cwd_exists: false,
                 foreground_cwd: None,
                 restore_error: None,
                 label: None,

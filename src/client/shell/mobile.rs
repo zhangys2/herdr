@@ -245,6 +245,7 @@ fn render_agent_summary(
         (AgentStatus::Done, "done"),
         (AgentStatus::Working, "working"),
         (AgentStatus::Idle, "idle"),
+        (AgentStatus::Exited, "exited"),
     ]
     .map(|(status, label)| {
         (
@@ -258,7 +259,11 @@ fn render_agent_summary(
         )
     });
     let total = counts.iter().map(|(_, _, count)| count).sum::<usize>();
-    let pending = counts[..3].iter().map(|(_, _, count)| count).sum::<usize>();
+    let pending = counts
+        .iter()
+        .filter(|(status, _, _)| *status != AgentStatus::Idle)
+        .map(|(_, _, count)| count)
+        .sum::<usize>();
     if total == 0 {
         put_text(
             buffer,

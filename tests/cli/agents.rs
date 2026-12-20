@@ -833,6 +833,97 @@ fn agent_start_command_works() {
 }
 
 #[test]
+fn agent_start_fails_fast_when_pane_cwd_is_missing_and_reports_cwd_exists() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let cwd_a = base.join("cwd-a");
+    let cwd_b = base.join("cwd-b");
+    fs::create_dir_all(&cwd_a).unwrap();
+    fs::create_dir_all(&cwd_b).unwrap();
+    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", cwd_a.to_str().unwrap()],
+    );
+    let pane_a = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(created["result"]["root_pane"]["cwd_exists"], true);
+
+    assert!(run_cli(
+        &socket_path,
+        &[
+            "pane",
+            "report-agent",
+            &pane_a,
+            "--source",
+            "custom:cwd",
+            "--agent",
+            "pi",
+            "--state",
+            "idle",
+        ],
+    )
+    .status
+    .success());
+    let agent = run_cli_json(&socket_path, &["agent", "get", &pane_a]);
+    assert_eq!(agent["result"]["agent"]["cwd_exists"], true);
+    let list = run_cli_json(&socket_path, &["agent", "list"]);
+    assert_eq!(list["result"]["agents"][0]["cwd_exists"], true);
+
+    fs::remove_dir_all(&cwd_a).unwrap();
+    let pane = run_cli_json(&socket_path, &["pane", "get", &pane_a]);
+    assert_eq!(pane["result"]["pane"]["cwd_exists"], false);
+    let agent = run_cli_json(&socket_path, &["agent", "get", &pane_a]);
+    assert_eq!(agent["result"]["agent"]["cwd_exists"], false);
+    let list = run_cli_json(&socket_path, &["agent", "list"]);
+    assert_eq!(list["result"]["agents"][0]["cwd_exists"], false);
+
+    let created_b = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", cwd_b.to_str().unwrap()],
+    );
+    let pane_b = created_b["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fs::remove_dir_all(&cwd_b).unwrap();
+    let started_at = Instant::now();
+    let failed = run_cli(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "worker",
+            "--kind",
+            "pi",
+            "--pane",
+            &pane_b,
+            "--timeout",
+            "8000",
+        ],
+    );
+    let elapsed = started_at.elapsed();
+    assert_eq!(failed.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "agent_cwd_missing");
+    let message = error["error"]["message"].as_str().unwrap();
+    assert!(message.contains(&pane_b), "{message}");
+    assert!(message.contains("does not exist"), "{message}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "agent start should fail fast when cwd is missing, took {elapsed:?}"
+    );
+
+    cleanup_spawned_herdr(herdr, base);
+}
+
+#[test]
 fn agent_start_rejects_a_shell_replaced_by_a_foreground_program() {
     let base = unique_test_dir();
     let config_home = base.join("config");

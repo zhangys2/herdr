@@ -142,6 +142,7 @@ pub(super) fn snapshot_with_completions(
                 tab_id: pane.tab_id,
                 label: pane.label,
                 cwd: pane.cwd,
+                cwd_exists: pane.cwd_exists,
                 foreground_cwd: pane.foreground_cwd,
                 focused,
                 right_click_passthrough,

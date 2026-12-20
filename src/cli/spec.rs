@@ -604,7 +604,7 @@ mod tests {
         assert!(!has_option(wait, "status"));
         assert_eq!(
             option_values(wait, "until"),
-            ["idle", "working", "blocked", "done", "unknown"]
+            ["idle", "working", "blocked", "done", "unknown", "exited"]
         );
         assert!(has_option(wait, "timeout"));
     }

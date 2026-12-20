@@ -450,6 +450,11 @@ fn wait_for_named_agent(
                     Some(Ok(agent.clone()))
                 }
                 Some("working" | "unknown") => None,
+                Some("exited") => Some(Err(cli_agent_error(
+                    "cli:agent:start",
+                    "agent_start_failed",
+                    "agent process exited before becoming interactive",
+                ))),
                 Some("idle" | "done") if agent["interactive_ready"].as_bool() == Some(true) => {
                     Some(Ok(agent.clone()))
                 }
