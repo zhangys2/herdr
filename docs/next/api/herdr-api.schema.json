@@ -75,7 +75,8 @@
             "working",
             "blocked",
             "done",
-            "unknown"
+            "unknown",
+            "exited"
           ],
           "type": "string"
         },
@@ -784,6 +785,11 @@
                 "null"
               ]
             },
+            "cwd_exists": {
+              "default": false,
+              "description": "Whether the reported `cwd` currently exists as a directory on disk.",
+              "type": "boolean"
+            },
             "display_agent": {
               "type": [
                 "string",
@@ -1397,7 +1403,8 @@
             "working",
             "blocked",
             "done",
-            "unknown"
+            "unknown",
+            "exited"
           ],
           "type": "string"
         },
@@ -6375,7 +6382,8 @@
             "working",
             "blocked",
             "done",
-            "unknown"
+            "unknown",
+            "exited"
           ],
           "type": "string"
         },
@@ -6627,6 +6635,11 @@
                 "null"
               ]
             },
+            "cwd_exists": {
+              "default": false,
+              "description": "Whether the reported `cwd` currently exists as a directory on disk.",
+              "type": "boolean"
+            },
             "display_agent": {
               "type": [
                 "string",
@@ -6832,7 +6845,8 @@
             "working",
             "blocked",
             "done",
-            "unknown"
+            "unknown",
+            "exited"
           ],
           "type": "string"
         },
@@ -7951,6 +7965,11 @@
                 "string",
                 "null"
               ]
+            },
+            "cwd_exists": {
+              "default": false,
+              "description": "Whether the reported `cwd` currently exists as a directory on disk.",
+              "type": "boolean"
             },
             "display_agent": {
               "type": [

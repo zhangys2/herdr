@@ -254,6 +254,7 @@ pub enum AgentStatus {
     Blocked,
     Done,
     Unknown,
+    Exited,
 }
 
 pub(crate) fn default_true() -> bool {

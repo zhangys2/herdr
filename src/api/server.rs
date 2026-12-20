@@ -1154,6 +1154,7 @@ mod tests {
             tab_id: "tab_1".into(),
             focused: true,
             cwd: None,
+            cwd_exists: false,
             foreground_cwd: None,
             restore_error: None,
             label: None,

@@ -171,11 +171,13 @@ pub struct PaneStateUpdate {
     pub previous_known_agent: Option<Agent>,
     pub previous_state: AgentState,
     pub previous_seen: bool,
+    pub previous_agent_status: crate::api::schema::AgentStatus,
     pub previous_presentation: crate::terminal::EffectivePresentation,
     pub agent_label: Option<String>,
     pub known_agent: Option<Agent>,
     pub state: AgentState,
     pub seen: bool,
+    pub agent_status: crate::api::schema::AgentStatus,
     pub presentation: crate::terminal::EffectivePresentation,
     pub agent_name_changed: bool,
     pub agent_released: bool,
@@ -301,12 +303,22 @@ impl AppState {
             .into_iter()
             .filter_map(|(ws_idx, pane_id, terminal_id)| {
                 let previous_seen = self.workspaces[ws_idx].pane_state(pane_id)?.seen;
-                let mutation = self
-                    .terminals
-                    .get_mut(&terminal_id)?
-                    .expire_agent_metadata_at(scheduled_deadline, now)?;
+                let terminal = self.terminals.get_mut(&terminal_id)?;
+                let previous_agent_exited = terminal.agent_exited();
+                let mutation = terminal.expire_agent_metadata_at(scheduled_deadline, now)?;
+                let agent_exited = terminal.agent_exited();
                 let change = mutation.effective_state_change?;
                 let seen = self.apply_pane_state_change(ws_idx, pane_id, &change, false)?;
+                let previous_agent_status = if previous_agent_exited {
+                    crate::api::schema::AgentStatus::Exited
+                } else {
+                    pane_agent_status(change.previous_state, previous_seen)
+                };
+                let agent_status = if agent_exited {
+                    crate::api::schema::AgentStatus::Exited
+                } else {
+                    pane_agent_status(change.state, seen)
+                };
                 let update = PaneStateUpdate {
                     pane_id,
                     ws_idx,
@@ -314,11 +326,13 @@ impl AppState {
                     previous_known_agent: change.previous_known_agent,
                     previous_state: change.previous_state,
                     previous_seen,
+                    previous_agent_status,
                     previous_presentation: change.previous_presentation.clone(),
                     agent_label: change.agent_label.clone(),
                     known_agent: change.known_agent,
                     state: change.state,
                     seen,
+                    agent_status,
                     presentation: change.presentation.clone(),
                     agent_name_changed: false,
                     agent_released: false,
@@ -1733,9 +1747,12 @@ impl AppState {
             unchanged_change,
             suppress_acquisition_completion,
             completion_reset,
+            previous_agent_exited,
+            agent_exited,
         ) = {
             let terminal = self.terminals.get_mut(&terminal_id)?;
             let previous_agent_name = terminal.agent_name.clone();
+            let previous_agent_exited = terminal.agent_exited();
             let had_completion = terminal.last_agent_completion_seq.is_some() || !previous_seen;
             let resume_revision = terminal.reported_resume_revision();
             let mutation = update(terminal);
@@ -1760,6 +1777,7 @@ impl AppState {
                 || agent_name_changed
                 || (completion_reset && had_completion))
                 .then(|| terminal.unchanged_effective_state_change_at(now));
+            let agent_exited = terminal.agent_exited();
             (
                 mutation,
                 managed_changed,
@@ -1767,6 +1785,8 @@ impl AppState {
                 unchanged_change,
                 suppress_acquisition_completion,
                 completion_reset,
+                previous_agent_exited,
+                agent_exited,
             )
         };
         if completion_reset {
@@ -1790,6 +1810,16 @@ impl AppState {
             }
         }
         let seen = self.apply_pane_state_change(ws_idx, pane_id, &change, suppress_completion)?;
+        let previous_agent_status = if previous_agent_exited {
+            crate::api::schema::AgentStatus::Exited
+        } else {
+            pane_agent_status(change.previous_state, previous_seen)
+        };
+        let agent_status = if agent_exited {
+            crate::api::schema::AgentStatus::Exited
+        } else {
+            pane_agent_status(change.state, seen)
+        };
         let update = PaneStateUpdate {
             pane_id,
             ws_idx,
@@ -1797,6 +1827,7 @@ impl AppState {
             previous_known_agent: change.previous_known_agent,
             previous_state: change.previous_state,
             previous_seen,
+            previous_agent_status,
             previous_presentation: change.previous_presentation.clone(),
             agent_label: if agent_released {
                 change.previous_agent_label.clone()
@@ -1810,10 +1841,11 @@ impl AppState {
             },
             state: change.state,
             seen,
+            agent_status,
             presentation: change.presentation.clone(),
             agent_name_changed,
             agent_released,
-            agent_release_status: agent_released.then(|| pane_agent_status(change.state, seen)),
+            agent_release_status: agent_released.then_some(agent_status),
             suppress_completion,
         };
         Some(update)
@@ -4660,7 +4692,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_process_exit_publish_marks_agent_idle_before_pane_removal() {
+    fn pane_process_exit_publish_marks_agent_exited_before_pane_removal() {
         let mut state = app_with_workspaces(&["active", "background"]);
         state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
         state.active = Some(1);
@@ -4684,12 +4716,17 @@ mod tests {
         assert!(!state.pane_is_in_active_tab(update.ws_idx, pane_id));
         assert_eq!(update.previous_state, AgentState::Working);
         assert_eq!(update.state, AgentState::Idle);
+        assert_eq!(
+            update.previous_agent_status,
+            crate::api::schema::AgentStatus::Working
+        );
+        assert_eq!(update.agent_status, crate::api::schema::AgentStatus::Exited);
         assert_eq!(update.agent_label.as_deref(), Some("pi"));
         assert_eq!(update.known_agent, Some(Agent::Pi));
         assert!(update.agent_released);
         assert_eq!(
             update.agent_release_status,
-            Some(crate::api::schema::AgentStatus::Done)
+            Some(crate::api::schema::AgentStatus::Exited)
         );
         assert!(matches!(
             state.toast.as_ref().map(|toast| toast.kind),
@@ -4722,6 +4759,14 @@ mod tests {
         assert_eq!(release.agent_label.as_deref(), Some("agent"));
         assert_eq!(release.previous_state, AgentState::Blocked);
         assert_eq!(release.state, AgentState::Unknown);
+        assert_eq!(
+            release.agent_status,
+            crate::api::schema::AgentStatus::Exited
+        );
+        assert_eq!(
+            release.agent_release_status,
+            Some(crate::api::schema::AgentStatus::Exited)
+        );
     }
 
     #[test]

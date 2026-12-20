@@ -504,6 +504,9 @@ pub struct PaneInfo {
     pub focused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Whether the reported `cwd` currently exists as a directory on disk.
+    #[serde(default)]
+    pub cwd_exists: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

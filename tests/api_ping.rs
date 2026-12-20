@@ -1445,7 +1445,7 @@ fn events_subscribe_streams_workspace_tab_and_agent_events() {
     let fake_pi = bin_dir.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\n",
+        "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\nwhile IFS= read -r _line; do :; done\n",
     )
     .unwrap();
     #[cfg(unix)]
@@ -2151,7 +2151,7 @@ fn official_release_waits_for_confirmed_process_exit() {
             ),
         );
         if pane["result"]["pane"]["agent"].is_null()
-            && pane["result"]["pane"]["agent_status"] == "unknown"
+            && pane["result"]["pane"]["agent_status"] == "exited"
         {
             break;
         }
@@ -2300,7 +2300,7 @@ fn events_subscribe_streams_output_and_agent_status_events() {
     let fake_pi = bin_dir.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\n",
+        "#!/bin/sh\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\nwhile IFS= read -r _line; do :; done\n",
     )
     .unwrap();
     #[cfg(unix)]

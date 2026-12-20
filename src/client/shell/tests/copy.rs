@@ -1842,6 +1842,7 @@ fn copy_mode_survives_mouse_motion_and_parks_across_focus_changes() {
         tab_id: "tab_1".into(),
         label: None,
         cwd: Some("/repo".into()),
+        cwd_exists: true,
         foreground_cwd: Some("/repo".into()),
         focused: true,
         right_click_passthrough: false,

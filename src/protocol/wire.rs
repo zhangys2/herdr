@@ -907,6 +907,7 @@ where
         "working" => crate::api::schema::AgentStatus::Working,
         "blocked" => crate::api::schema::AgentStatus::Blocked,
         "done" => crate::api::schema::AgentStatus::Done,
+        "exited" => crate::api::schema::AgentStatus::Exited,
         _ => crate::api::schema::AgentStatus::Unknown,
     })
 }
@@ -1061,6 +1062,8 @@ pub struct ClientShellPane {
     pub tab_id: String,
     pub label: Option<String>,
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub cwd_exists: bool,
     pub foreground_cwd: Option<String>,
     pub focused: bool,
     pub right_click_passthrough: bool,
@@ -2847,6 +2850,7 @@ mod tests {
                 tab_id: "w1:t1".into(),
                 label: None,
                 cwd: Some("/repo".into()),
+                cwd_exists: true,
                 foreground_cwd: Some("/repo".into()),
                 focused: true,
                 right_click_passthrough: false,

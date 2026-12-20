@@ -1109,6 +1109,77 @@ mod tests {
     }
 
     #[test]
+    fn agent_get_and_list_expose_cwd_exists_and_exited_status() {
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let existing_cwd = std::env::current_dir().unwrap();
+        let missing_cwd = existing_cwd.join("__herdr_missing_cwd_for_agent_status_test__");
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.cwd = missing_cwd;
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+        terminal.set_agent_name("reviewer".into());
+
+        let get = |app: &mut App| {
+            let response = app.handle_agent_get(
+                "get".into(),
+                AgentTarget {
+                    target: "reviewer".into(),
+                    metadata_only: false,
+                },
+            );
+            let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+            let ResponseResult::AgentInfo { agent } = success.result else {
+                panic!("expected agent info: {response}");
+            };
+            agent
+        };
+        let missing = get(&mut app);
+        assert!(!missing.cwd_exists);
+        assert_eq!(missing.agent_status, AgentStatus::Working);
+
+        app.state.terminals.get_mut(&terminal_id).unwrap().cwd = existing_cwd;
+        let present = get(&mut app);
+        assert!(present.cwd_exists);
+
+        let response = app.handle_agent_list("list".into());
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::AgentList { agents } = success.result else {
+            panic!("expected agent list: {response}");
+        };
+        assert_eq!(agents.len(), 1);
+        assert!(agents[0].cwd_exists);
+
+        app.handle_internal_event(crate::events::AppEvent::StateChanged {
+            pane_id,
+            agent: Some(Agent::Pi),
+            state: AgentState::Idle,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: true,
+            observed_at: std::time::Instant::now(),
+        });
+        let exited = get(&mut app);
+        assert_eq!(exited.agent_status, AgentStatus::Exited);
+        assert!(exited.cwd_exists);
+
+        app.handle_internal_event(crate::events::AppEvent::StateChanged {
+            pane_id,
+            agent: None,
+            state: AgentState::Unknown,
+            visible_blocker: false,
+            visible_working: false,
+            process_exited: false,
+            observed_at: std::time::Instant::now(),
+        });
+        let pane = app.pane_metadata(0, pane_id).unwrap();
+        assert_eq!(pane.agent_status, AgentStatus::Exited);
+        assert!(pane.cwd_exists);
+    }
+
+    #[test]
     fn agent_focus_marks_already_focused_done_agent_seen() {
         let mut app = app_with_agent();
         app.state.outer_terminal_focus = Some(false);

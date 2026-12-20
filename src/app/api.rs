@@ -13,7 +13,7 @@ mod tabs;
 mod workspaces;
 mod worktrees;
 
-use super::{api_helpers::pane_agent_status, App, Mode, OverlayPaneState, ToastKind};
+use super::{App, Mode, OverlayPaneState, ToastKind};
 use crate::events::AppEvent;
 
 const API_NOTIFICATION_RATE_LIMIT: Duration = Duration::from_secs(1);
@@ -731,14 +731,8 @@ impl App {
             });
         }
 
-        let previous_agent_status = pane_agent_status(update.previous_state, update.previous_seen);
-        let agent_status = self
-            .state
-            .workspaces
-            .get(update.ws_idx)
-            .and_then(|ws| ws.pane_state(update.pane_id))
-            .map(|pane| pane_agent_status(update.state, pane.seen))
-            .unwrap_or_else(|| pane_agent_status(update.state, update.seen));
+        let previous_agent_status = update.previous_agent_status;
+        let agent_status = update.agent_status;
 
         if previous_agent_status != agent_status
             || update.previous_presentation != update.presentation
@@ -2110,7 +2104,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_agent_exit_emits_release_event_without_a_state_change() {
+    fn idle_agent_exit_emits_exited_release_event_without_a_state_change() {
         for agent_name in [None, Some("reviewer")] {
             let event_hub = crate::api::EventHub::default();
             let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2153,7 +2147,7 @@ mod tests {
                 &event.data,
                 crate::api::schema::EventData::PaneAgentDetected {
                     released: true,
-                    final_status: Some(crate::api::schema::AgentStatus::Idle),
+                    final_status: Some(crate::api::schema::AgentStatus::Exited),
                     ..
                 }
             )));

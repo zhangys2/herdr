@@ -118,7 +118,7 @@ fn agent_wait_exits_when_done_status_matches() {
     let fake_pi = bin_dir.join("pi");
     fs::write(
         &fake_pi,
-        "#!/bin/sh\nprintf 'starting\\n'\nsleep 4\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\n",
+        "#!/bin/sh\nprintf 'starting\\n'\nsleep 4\nprintf 'Working...\\n'\nsleep 1\nprintf '\\033[2J\\033[Hdone\\n'\nwhile IFS= read -r _line; do :; done\n",
     )
     .unwrap();
     #[cfg(unix)]
@@ -197,4 +197,105 @@ fn agent_wait_exits_when_done_status_matches() {
     assert_eq!(waited_json["result"]["agent"]["agent"], "pi");
 
     cleanup_spawned_herdr(herdr, base);
+}
+
+fn wait_for_exiting_pi(until: Option<&str>) -> (bool, serde_json::Value) {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let bin_dir = base.join("bin");
+    let stop_file = base.join("pi-stop");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake_pi = bin_dir.join("pi");
+    fs::write(
+        &fake_pi,
+        format!(
+            "#!/bin/sh\nprintf 'Working...\\n'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\n",
+            stop_file.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&fake_pi).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_pi, perms).unwrap();
+    }
+
+    let inherited_path = std::env::var("PATH").unwrap_or_default();
+    let path_override = format!("{}:{}", bin_dir.display(), inherited_path);
+    let herdr = spawn_herdr_with_path(
+        &config_home,
+        &runtime_dir,
+        &socket_path,
+        Some(Path::new(&path_override)),
+    );
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(run_cli(&socket_path, &["pane", "run", &pane_id, "pi"])
+        .status
+        .success());
+    assert!(wait_until(
+        Duration::from_secs(3),
+        Duration::from_millis(25),
+        || run_cli(&socket_path, &["agent", "get", &pane_id])
+            .status
+            .success()
+    ));
+
+    let wait_socket = socket_path.clone();
+    let wait_pane = pane_id.clone();
+    let until = until.map(str::to_owned);
+    let waiter = thread::spawn(move || {
+        let args = match until.as_deref() {
+            Some(until) => vec![
+                "agent",
+                "wait",
+                &wait_pane,
+                "--until",
+                until,
+                "--timeout",
+                "8000",
+            ],
+            None => vec!["agent", "wait", &wait_pane, "--timeout", "8000"],
+        };
+        run_cli(&wait_socket, &args)
+    });
+    thread::sleep(Duration::from_millis(300));
+    fs::write(&stop_file, "stop").unwrap();
+    let waited = waiter.join().unwrap();
+    let success = waited.status.success();
+    let value = if success {
+        serde_json::from_slice(&waited.stdout).unwrap()
+    } else {
+        serde_json::from_slice(&waited.stderr).unwrap()
+    };
+    cleanup_spawned_herdr(herdr, base);
+    (success, value)
+}
+
+#[test]
+fn agent_wait_default_does_not_treat_an_exited_agent_as_idle() {
+    let (success, value) = wait_for_exiting_pi(None);
+    assert!(
+        !success,
+        "default wait must not match an exited agent: {value}"
+    );
+    assert_eq!(value["error"]["code"], "agent_not_running");
+}
+
+#[test]
+fn agent_wait_matches_exited_when_requested() {
+    let (success, value) = wait_for_exiting_pi(Some("exited"));
+    assert!(success, "{value}");
+    assert_eq!(value["result"]["agent"]["agent_status"], "exited");
 }
