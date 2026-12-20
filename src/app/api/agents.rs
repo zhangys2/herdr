@@ -697,6 +697,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: true,
             observed_at,
@@ -704,6 +705,7 @@ mod tests {
         app.handle_internal_event(crate::events::AppEvent::AgentProcessDetected {
             pane_id,
             agent: Agent::Pi,
+            launch_session: None,
             observed_at: observed_at + std::time::Duration::from_secs(1),
         });
 
@@ -1170,6 +1172,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: true,
             observed_at: std::time::Instant::now(),
@@ -1183,6 +1186,7 @@ mod tests {
             agent: None,
             state: AgentState::Unknown,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),

@@ -194,7 +194,7 @@ pub(super) fn should_publish_detection_update(
         || next.visible_working != previous.visible_working
         || agent_changed
         || process_exited
-        || (stable_visible_signal_refresh_due && next.visible_blocker && previous.visible_blocker)
+        || stable_visible_signal_refresh_due
 }
 
 pub(super) fn stable_visible_signal_refresh_due(
@@ -203,7 +203,8 @@ pub(super) fn stable_visible_signal_refresh_due(
     last_refresh: Option<std::time::Instant>,
     now: std::time::Instant,
 ) -> bool {
-    let stable_visible_signal = next.visible_blocker && previous.visible_blocker;
+    let stable_visible_signal =
+        next.state == AgentState::Blocked && previous.state == AgentState::Blocked;
 
     stable_visible_signal
         && last_refresh.is_none_or(|last_refresh| {
@@ -254,19 +255,20 @@ pub(super) fn decide_detection_transition(
     DetectionTransitionDecision::NoPublish
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DetectionPublishDecision {
     NoPublish,
     Publish {
         state: AgentState,
         visible_idle: bool,
         visible_blocker: bool,
+        blocked_summary: Option<crate::api::schema::BlockedSummary>,
         visible_working: bool,
         process_exited: bool,
     },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(super) struct ScreenDetectionPublishInput {
     pub(super) current_state: AgentState,
     pub(super) last_visible_idle: bool,
@@ -284,7 +286,7 @@ pub(super) fn decide_screen_detection_publish(
     pending_idle: &mut PendingIdleConfirmation,
 ) -> DetectionPublishDecision {
     let detection = input.screen_detection;
-    let new_state = crate::terminal::state::stabilize_agent_detection(detection);
+    let new_state = crate::terminal::state::stabilize_agent_detection(&detection);
     let visible_idle = detection.visible_idle && new_state == AgentState::Idle;
     let visible_blocker = detection.visible_blocker && new_state == AgentState::Blocked;
     let visible_working = detection.visible_working && new_state == AgentState::Working;
@@ -324,6 +326,7 @@ pub(super) fn decide_screen_detection_publish(
             state: new_state,
             visible_idle,
             visible_blocker,
+            blocked_summary: detection.blocked_summary,
             visible_working,
             process_exited: input.process_exited,
         },
@@ -352,6 +355,7 @@ pub(super) fn detection_update_for_publish_with_osc(
             skip_state_update: false,
             visible_idle: true,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
         });
     }
@@ -463,6 +467,7 @@ mod tests {
             skip_state_update: false,
             visible_idle: state == AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: state == AgentState::Working,
         }
     }
@@ -656,6 +661,7 @@ mod tests {
                 state: AgentState::Working,
                 visible_idle: false,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: true,
                 process_exited: false,
             }
@@ -676,6 +682,7 @@ mod tests {
                 state: AgentState::Idle,
                 visible_idle: true,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: false,
                 process_exited: false,
             }

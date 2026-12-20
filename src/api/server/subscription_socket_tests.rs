@@ -236,7 +236,9 @@ fn reply_to_probe(request: ApiRequestMessage) {
                 state_labels: Default::default(),
                 tokens: Default::default(),
                 pinned: false,
+                blocked_summary: None,
                 agent_session: None,
+
                 scroll: None,
                 revision: 0,
             },

@@ -37,6 +37,7 @@ fn detect(app: &mut AppState, pane_id: PaneId, agent: Agent, at: Instant) {
     app.handle_app_event(AppEvent::AgentProcessDetected {
         pane_id,
         agent,
+        launch_session: None,
         observed_at: at,
     });
 }
@@ -53,6 +54,7 @@ fn detection_state(
         agent,
         state: AgentState::Idle,
         visible_blocker: false,
+        blocked_summary: None,
         visible_working: false,
         process_exited,
         observed_at: at,

@@ -810,6 +810,7 @@ async fn completion_guard_endpoint_pairs_runtime_completions_with_snapshots() {
                 agent: Some(crate::detect::Agent::Pi),
                 state,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: state == crate::detect::AgentState::Working,
                 process_exited: false,
                 observed_at: Instant::now(),
@@ -2724,6 +2725,7 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
         .try_send(AppEvent::AgentProcessDetected {
             pane_id: first_pane,
             agent: crate::detect::Agent::Claude,
+            launch_session: None,
             observed_at: Instant::now(),
         })
         .unwrap();
@@ -5109,6 +5111,7 @@ fn windows_shutdown_probe_preserves_panes_and_agent_sessions() {
             agent: Some(crate::detect::Agent::Codex),
             state: crate::detect::AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: true,
             observed_at: Instant::now(),
@@ -8026,6 +8029,7 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
     server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
         pane_id,
         agent: crate::detect::Agent::Claude,
+        launch_session: None,
         observed_at: Instant::now(),
     });
     let report = |session: &str| {
@@ -8090,6 +8094,7 @@ fn completion_guard_api_startup_blocker_respects_suppression() {
     server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
         pane_id,
         agent: crate::detect::Agent::Pi,
+        launch_session: None,
         observed_at: Instant::now(),
     });
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
@@ -8252,6 +8257,7 @@ fn startup_idle_does_not_forward_completion() {
         server.handle_internal_event_with_forwarding(AppEvent::AgentProcessDetected {
             pane_id,
             agent: crate::detect::Agent::Pi,
+            launch_session: None,
             observed_at: Instant::now(),
         })
     );
@@ -8280,6 +8286,7 @@ fn startup_idle_does_not_forward_completion() {
             agent: Some(crate::detect::Agent::Pi),
             state: crate::detect::AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: Instant::now(),

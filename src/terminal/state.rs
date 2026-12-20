@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 // remains only for session-only/custom hook paths and fallback detection.
 // Process-exit updates clear matching hook authority before recomputing state.
 
+use crate::api::schema::BlockedSummary;
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::terminal::TerminalId;
 
@@ -132,6 +133,7 @@ pub struct TerminalState {
     pub detected_agent: Option<Agent>,
     pub fallback_state: AgentState,
     fallback_visible_blocker: bool,
+    fallback_blocked_summary: Option<BlockedSummary>,
     fallback_observed_at: Option<Instant>,
     pub hook_authority: Option<HookAuthority>,
     program_status: Option<ProgramStatus>,
@@ -178,6 +180,7 @@ impl TerminalState {
             detected_agent: None,
             fallback_state: AgentState::Unknown,
             fallback_visible_blocker: false,
+            fallback_blocked_summary: None,
             fallback_observed_at: None,
             hook_authority: None,
             program_status: None,
@@ -231,16 +234,17 @@ impl TerminalState {
     pub fn set_detected_agent_process_at(
         &mut self,
         agent: Agent,
+        launch_session: Option<crate::agent_resume::PersistedAgentSession>,
         now: Instant,
     ) -> TerminalStateMutation {
         let starts_acquisition = self.program_status.is_none()
             && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false)
             && !self.detected_state_observed_before_release_suppression(Some(agent), now);
-        let mutation = self.set_detected_state_with_screen_signals_at(
+        let mut mutation = self.set_detected_state_with_screen_signals_at(
             Some(agent),
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now,
@@ -248,6 +252,12 @@ impl TerminalState {
         if starts_acquisition {
             self.codex_prompt_ready = false;
             self.agent_process_acquisition_pending = true;
+            if let Some(session) = launch_session {
+                if self.current_session_identity_for_persistence().is_none() {
+                    self.persisted_agent_session = Some(session);
+                    mutation.session_ref_changed = true;
+                }
+            }
         }
         mutation
     }
@@ -404,7 +414,7 @@ impl TerminalState {
             agent,
             fallback_state,
             false,
-            false,
+            None,
             false,
             false,
             Instant::now(),
@@ -424,7 +434,7 @@ impl TerminalState {
             agent,
             fallback_state,
             visible_blocker,
-            false,
+            None,
             false,
             process_exited,
             Instant::now(),
@@ -493,6 +503,7 @@ impl TerminalState {
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
         self.fallback_visible_blocker = false;
+        self.fallback_blocked_summary = None;
         self.fallback_observed_at = None;
         self.recent_agent_process_exit = None;
         self.agent_process_acquisition_pending = false;
@@ -519,7 +530,7 @@ impl TerminalState {
                 Some(agent),
                 AgentState::Unknown,
                 false,
-                false,
+                None,
                 false,
                 true,
                 observed_at,
@@ -533,7 +544,7 @@ impl TerminalState {
         agent: Option<Agent>,
         fallback_state: AgentState,
         visible_blocker: bool,
-        _visible_idle: bool,
+        blocked_summary: Option<BlockedSummary>,
         _visible_working: bool,
         process_exited: bool,
         now: Instant,
@@ -635,6 +646,7 @@ impl TerminalState {
         }
         self.fallback_state = fallback_state;
         self.fallback_visible_blocker = visible_blocker && fallback_state == AgentState::Blocked;
+        self.fallback_blocked_summary = blocked_summary;
         self.fallback_observed_at = Some(now);
         if process_exited {
             if had_agent {
@@ -2083,6 +2095,7 @@ impl TerminalState {
             self.detected_agent = None;
             self.fallback_state = AgentState::Unknown;
             self.fallback_visible_blocker = false;
+            self.fallback_blocked_summary = None;
             self.fallback_observed_at = None;
             self.clear_agent_name();
         }
@@ -2309,6 +2322,32 @@ impl TerminalState {
             && (detected_agent_matches || session_reported_vibe)
     }
 
+    pub(crate) fn blocked_summary(&self) -> Option<BlockedSummary> {
+        if self.state != AgentState::Blocked {
+            return None;
+        }
+        let hook = self.hook_authority.as_ref().filter(|authority| {
+            authority.state == AgentState::Blocked && self.hook_authority_is_effective(authority)
+        });
+        let summary = if self.program_status.is_some() {
+            None
+        } else if let Some(hook) = hook {
+            hook.message
+                .as_deref()
+                .and_then(crate::detect::manifest::blocker_text)
+        } else if let Some(summary) = self.fallback_blocked_summary.as_ref() {
+            return Some(summary.clone());
+        } else {
+            None
+        };
+        Some(BlockedSummary {
+            kind: "reported_blocker".into(),
+            prompt: None,
+            choices: Vec::new(),
+            summary,
+        })
+    }
+
     pub fn effective_agent_label(&self) -> Option<&str> {
         if let Some(status) = self.program_status {
             return status
@@ -2505,6 +2544,11 @@ impl TerminalState {
         self.last_agent_completion_seq = None;
         self.pending_agent_resume_plan = None;
         self.managed_agent_launch_session = None;
+        if let Some(session) =
+            crate::agent_resume::persisted_session_from_launch_args(kind, &argv[1..])
+        {
+            self.set_managed_agent_launch_session(session);
+        }
         self.restore_error = None;
         self.codex_prompt_ready = false;
         self.detected_agent = Some(kind);
@@ -2762,6 +2806,9 @@ impl TerminalState {
 
         let presentation = self.effective_presentation_for_state_at(state, now);
         self.clear_expiry_pending_for_hidden_metadata();
+        if state != AgentState::Blocked {
+            self.fallback_blocked_summary = None;
+        }
 
         if previous_agent_label == agent_label
             && previous_state == state
@@ -2784,7 +2831,7 @@ impl TerminalState {
     }
 }
 
-pub(crate) fn stabilize_agent_detection(detection: crate::detect::AgentDetection) -> AgentState {
+pub(crate) fn stabilize_agent_detection(detection: &crate::detect::AgentDetection) -> AgentState {
     detection.state
 }
 
@@ -2861,7 +2908,7 @@ mod tests {
             Some(Agent::Amp),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             exited_at,
@@ -3095,10 +3142,11 @@ mod tests {
             skip_state_update: false,
             visible_idle: false,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
         };
 
-        assert_eq!(stabilize_agent_detection(detection), AgentState::Idle);
+        assert_eq!(stabilize_agent_detection(&detection), AgentState::Idle);
     }
 
     #[test]
@@ -3206,7 +3254,7 @@ mod tests {
                 Some(agent),
                 AgentState::Working,
                 false,
-                false,
+                None,
                 false,
                 false,
                 Instant::now(),
@@ -3660,7 +3708,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(1),
@@ -3739,7 +3787,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             process_exit_seen_at,
@@ -3750,7 +3798,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             fresh_process_seen_at,
@@ -3759,7 +3807,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             fresh_process_seen_at + Duration::from_millis(1),
@@ -3816,7 +3864,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(1),
@@ -3866,7 +3914,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             now + Duration::from_millis(5),
@@ -3902,7 +3950,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(1),
@@ -3911,7 +3959,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             now + Duration::from_millis(2),
@@ -3930,7 +3978,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(4),
@@ -3939,7 +3987,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             now + Duration::from_millis(5),
@@ -3977,7 +4025,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             process_exit_at,
@@ -3987,7 +4035,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             process_exit_at + Duration::from_millis(1),
@@ -3996,7 +4044,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             process_exit_at + Duration::from_millis(2),
@@ -4032,7 +4080,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(1),
@@ -4055,7 +4103,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(3),
@@ -4064,7 +4112,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(4),
@@ -4101,7 +4149,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(1),
@@ -4124,7 +4172,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(3),
@@ -4133,7 +4181,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(4),
@@ -4225,7 +4273,7 @@ mod tests {
             Some(Agent::Omp),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             true,
             now + Duration::from_millis(1),
@@ -4246,7 +4294,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(2),
@@ -4255,7 +4303,7 @@ mod tests {
             Some(Agent::Omp),
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(3),
@@ -4366,6 +4414,32 @@ mod tests {
     }
 
     #[test]
+    fn hook_blocker_message_is_summarized_and_does_not_survive_unblock() {
+        let mut terminal = test_terminal();
+        let mut report = |state, message, seq| {
+            terminal.set_hook_authority_with_session_ref(
+                "plugin".into(),
+                "agent".into(),
+                state,
+                message,
+                None,
+                Some(seq),
+            );
+            terminal.blocked_summary()
+        };
+        let blocker = report(
+            AgentState::Blocked,
+            Some("  Approval\r\n needed  ".into()),
+            1,
+        )
+        .unwrap();
+        assert_eq!(blocker.kind, "reported_blocker");
+        assert_eq!(blocker.summary.as_deref(), Some("Approval needed"));
+        assert_eq!(report(AgentState::Working, None, 2), None);
+        assert_eq!(report(AgentState::Blocked, None, 3).unwrap().summary, None);
+    }
+
+    #[test]
     fn hook_blocked_wins_over_visible_blocker() {
         let mut terminal = test_terminal();
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Working);
@@ -4432,7 +4506,7 @@ mod tests {
             Some(Agent::Claude),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             now + Duration::from_secs(10),
@@ -4467,7 +4541,7 @@ mod tests {
             Some(Agent::OpenCode),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             now + Duration::from_secs(10),
@@ -4496,7 +4570,7 @@ mod tests {
             Some(Agent::Claude),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             now + Duration::from_millis(1),
@@ -4533,7 +4607,7 @@ mod tests {
             Some(Agent::Kimi),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             now + Duration::from_millis(1),
@@ -4570,7 +4644,7 @@ mod tests {
             Some(Agent::Kilo),
             AgentState::Working,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(1),
@@ -4589,7 +4663,7 @@ mod tests {
             Some(Agent::Claude),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             now,
@@ -4624,7 +4698,7 @@ mod tests {
             Some(Agent::Codex),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             now,
@@ -4645,7 +4719,7 @@ mod tests {
             Some(Agent::Codex),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             now + Duration::from_millis(2000),
@@ -4785,7 +4859,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(1),
@@ -4948,7 +5022,7 @@ mod tests {
             Some(Agent::Claude),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             observed,
@@ -4967,7 +5041,7 @@ mod tests {
             Some(Agent::Claude),
             AgentState::Idle,
             false,
-            true,
+            None,
             false,
             false,
             observed,
@@ -4984,7 +5058,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             false,
             observed,
@@ -5003,7 +5077,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             observed,
@@ -5038,7 +5112,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             observed + Duration::from_millis(1),
@@ -5047,7 +5121,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             observed + Duration::from_millis(2),
@@ -5072,7 +5146,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             false,
             observed + Duration::from_millis(3),
@@ -5096,7 +5170,7 @@ mod tests {
             Some(Agent::Codex),
             AgentState::Working,
             false,
-            false,
+            None,
             false,
             false,
             observed,
@@ -5124,7 +5198,7 @@ mod tests {
             Some(Agent::Codex),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             observed,
@@ -6186,7 +6260,7 @@ mod tests {
             Some(Agent::Codex),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             false,
             now,
@@ -6430,7 +6504,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             now,
@@ -6445,7 +6519,7 @@ mod tests {
 
         // And the agent proving it is alive again must not leave the pane
         // permanently unreachable by the name its owner assigned.
-        terminal.set_detected_agent_process_at(Agent::Pi, now + Duration::from_secs(1));
+        terminal.set_detected_agent_process_at(Agent::Pi, None, now + Duration::from_secs(1));
         assert_eq!(
             terminal.agent_name.as_deref(),
             Some("reviewer"),
@@ -6468,7 +6542,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             now,
@@ -6481,7 +6555,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_secs(1),
@@ -6699,7 +6773,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             std::time::Instant::now(),
@@ -6732,7 +6806,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             std::time::Instant::now(),
@@ -6759,12 +6833,12 @@ mod tests {
             session_ref: crate::agent_resume::AgentSessionRef::id("codex-session").unwrap(),
         });
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
-        terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
+        terminal.set_detected_agent_process_at(Agent::Codex, None, Instant::now());
         terminal.set_detected_state_with_screen_signals_at(
             Some(Agent::Codex),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             Instant::now(),
@@ -6795,7 +6869,7 @@ mod tests {
             Some(Agent::OpenCode),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             now,
@@ -6809,7 +6883,7 @@ mod tests {
             Some(Agent::OpenCode),
             AgentState::Working,
             false,
-            false,
+            None,
             true,
             false,
             now + Duration::from_secs(4),
@@ -6832,7 +6906,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             now,
@@ -6843,7 +6917,7 @@ mod tests {
             None,
             AgentState::Unknown,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(1),
@@ -6853,7 +6927,7 @@ mod tests {
             "pane shell after agent exit remains exited"
         );
 
-        terminal.set_detected_agent_process_at(Agent::Pi, now + Duration::from_millis(2));
+        terminal.set_detected_agent_process_at(Agent::Pi, None, now + Duration::from_millis(2));
         assert!(!terminal.agent_exited());
 
         terminal.set_hook_authority(
@@ -6888,7 +6962,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             exit_at,
@@ -6896,7 +6970,7 @@ mod tests {
         assert!(exit.agent_released);
         assert!(terminal.agent_exited());
 
-        terminal.set_detected_agent_process_at(Agent::Pi, now);
+        terminal.set_detected_agent_process_at(Agent::Pi, None, now);
         assert!(
             terminal.agent_exited(),
             "stale process detection must not clear exited"
@@ -6905,7 +6979,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Working,
             false,
-            false,
+            None,
             false,
             false,
             exit_at,
@@ -6919,7 +6993,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Working,
             false,
-            false,
+            None,
             false,
             false,
             exit_at + Duration::from_millis(1),

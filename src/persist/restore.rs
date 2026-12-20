@@ -636,7 +636,7 @@ fn restore_tab(
                     Some(agent),
                     AgentState::Idle,
                     false,
-                    false,
+                    None,
                     false,
                     false,
                     std::time::Instant::now(),
@@ -770,7 +770,7 @@ fn restore_tab(
                         Some(agent),
                         AgentState::Idle,
                         false,
-                        false,
+                        None,
                         false,
                         false,
                         std::time::Instant::now(),
@@ -2027,8 +2027,11 @@ mod tests {
                 Arc::new(RenderSignal::new()),
             );
             let terminal = terminals.values_mut().next().unwrap();
-            terminal
-                .set_detected_agent_process_at(crate::detect::Agent::Pi, std::time::Instant::now());
+            terminal.set_detected_agent_process_at(
+                crate::detect::Agent::Pi,
+                None,
+                std::time::Instant::now(),
+            );
             terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
                 source: "herdr:pi".into(),
                 agent: "pi".into(),

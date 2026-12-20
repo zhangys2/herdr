@@ -37,7 +37,7 @@ Herdr recognizes these agents and reads their state from what they draw on scree
 | MastraCode | `mastracode` | state requires the integration |
 | Grok CLI | `grok` | |
 | Antigravity CLI | `antigravity-cli` | |
-| Mistral Vibe | none | also reports state; reports its session for restore |
+| Mistral Vibe | none | reports state and session through its bundled plugin; an explicit `vibe --resume <id>` also identifies the session |
 | Amp | none | state only |
 | Kiro CLI | none | state only |
 | Maki | none | state only |
@@ -75,6 +75,8 @@ Some restricted Linux runtimes do not expose a terminal foreground process group
 ## Blocked state
 
 Blocked detection is deliberately strict for screen-manifest agents. Herdr only marks `blocked` when the live bottom-buffer snapshot matches known visible approval, question, or permission UI. If no manifest rule matches for a known agent, Herdr falls back to `idle` and labels that fallback as `default_known_agent_idle_fallback` in explain output.
+
+The socket API includes `blocked_summary` on blocked panes, agents, and pane status events. It identifies the matched detection rule and can include the visible prompt and choices, or an agent-reported message. The field is omitted once the agent is no longer blocked. Read the pane if details are missing; the summary is not an authorization to choose a response.
 
 Unusual new agent prompts may initially show as `idle` instead of `blocked` until Herdr learns that screen shape. Detection itself does not send input, but automation that trusts a mistaken idle state can type into an approval dialog. Inspect unexpected prompts before sending more input; idle status is not authorization to approve an action.
 

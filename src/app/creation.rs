@@ -366,6 +366,7 @@ impl App {
             terminal_title_stripped: terminal.terminal_title_stripped(),
             display_agent: presentation.display_agent,
             agent_status: terminal_agent_status(terminal, pane.seen),
+            blocked_summary: terminal.blocked_summary(),
             state_labels: presentation.state_labels,
             tokens: terminal.metadata_tokens.values(),
             pinned: terminal.pinned,

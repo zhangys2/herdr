@@ -74,6 +74,22 @@ pub fn merge_launch_argv(saved: &[String], resume: &[String]) -> Option<Vec<Stri
     if !same_program(saved_program, resume_program) {
         return None;
     }
+    if let [flag, _] = resume_args {
+        if resume_program == "vibe" && flag == "--resume" {
+            let range = vibe_resume_option(saved_args)
+                .map(|(range, _)| range)
+                .unwrap_or_else(|| {
+                    let end = saved_args
+                        .iter()
+                        .position(|arg| arg == "--")
+                        .unwrap_or(saved_args.len());
+                    end..end
+                });
+            let mut merged = saved.to_vec();
+            merged.splice(range.start + 1..range.end + 1, resume_args.iter().cloned());
+            return Some(merged);
+        }
+    }
     if resume_args.is_empty() || saved_args.is_empty() {
         return Some(saved.to_vec());
     }
@@ -196,20 +212,36 @@ pub fn persisted_session_from_launch_args(
         (crate::detect::Agent::Codex, [command, session_id])
             if command == "resume" && !session_id.starts_with("-") =>
         {
-            ("herdr:codex", "codex", session_id)
+            ("herdr:codex", "codex", session_id.as_str())
         }
-        (crate::detect::Agent::Vibe, [command, session_id])
-            if command == "--resume" && !session_id.starts_with("-") =>
-        {
-            ("mistral-vibe", "vibe", session_id)
+        (crate::detect::Agent::Vibe, args) => {
+            ("mistral-vibe", "vibe", vibe_resume_option(args)?.1?)
         }
         _ => return None,
     };
     Some(PersistedAgentSession {
         source: source.into(),
         agent: agent.into(),
-        session_ref: AgentSessionRef::id(session_id.clone())?,
+        session_ref: AgentSessionRef::id(session_id)?,
     })
+}
+
+fn vibe_resume_option(args: &[String]) -> Option<(std::ops::Range<usize>, Option<&str>)> {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .enumerate()
+        .find_map(|(index, arg)| {
+            if arg == "--resume" {
+                let id = args.get(index + 1).filter(|id| !id.starts_with('-'));
+                Some((
+                    index..index + 1 + usize::from(id.is_some()),
+                    id.map(String::as_str),
+                ))
+            } else {
+                let id = arg.strip_prefix("--resume=")?;
+                Some((index..index + 1, (!id.starts_with('-')).then_some(id)))
+            }
+        })
 }
 
 pub fn normalize_session_start_source(value: Option<String>) -> Option<String> {
@@ -513,6 +545,32 @@ mod tests {
             &["--resume".into(), "--auto-approve".into()]
         )
         .is_none());
+    }
+
+    #[test]
+    fn vibe_launch_session_accepts_flags_and_ignores_non_options() {
+        let session = |args: &[&str]| {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+            persisted_session_from_launch_args(crate::detect::Agent::Vibe, &args)
+                .map(|session| session.session_ref.value)
+        };
+        assert_eq!(
+            session(&[
+                "--auto-approve",
+                "--resume",
+                "vibe-session",
+                "--model",
+                "large"
+            ]),
+            Some("vibe-session".into())
+        );
+        assert_eq!(
+            session(&["--resume=vibe-session"]),
+            Some("vibe-session".into())
+        );
+        assert_eq!(session(&["--", "--resume", "not-a-session"]), None);
+        assert_eq!(session(&["--resume="]), None);
+        assert_eq!(session(&["--resume", "--model", "large"]), None);
     }
 
     #[test]

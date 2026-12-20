@@ -2061,6 +2061,108 @@ fn agent_restart_uses_saved_launch_argv_and_preserves_agent_metadata() {
 }
 
 #[test]
+fn screen_detected_vibe_exposes_session_and_visible_blocker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let fake_vibe = base.join("vibe");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        &fake_vibe,
+        "#!/bin/sh\n\
+         printf '\\033[2J\\033[HPermission for the bash tool\\r\\n❯ Allow once\\r\\n  Deny\\r\\nEnter select · Esc reject\\r\\n'\n\
+         IFS= read -r _\n\
+         printf '\\033[2J\\033[HUsage 5%% ctx\\r\\n> \\r\\n'\n\
+         while IFS= read -r _; do :; done\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_vibe, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, None);
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    assert!(run_cli(
+        &socket_path,
+        &[
+            "pane",
+            "run",
+            pane_id,
+            &format!("{} --resume=screen-session", sh_quote(&fake_vibe)),
+        ],
+    )
+    .status
+    .success());
+
+    let pane = || run_cli_json(&socket_path, &["pane", "get", pane_id])["result"]["pane"].clone();
+    assert!(wait_until(
+        Duration::from_secs(8),
+        Duration::from_millis(75),
+        || pane()["agent_status"] == "blocked",
+    ));
+    let expected_session = serde_json::json!({
+        "source": "mistral-vibe", "agent": "vibe", "kind": "id", "value": "screen-session",
+    });
+    let expected_blocker = serde_json::json!({
+        "kind": "permission_approval",
+        "prompt": "Permission for the bash tool",
+        "choices": ["Allow once", "Deny"],
+    });
+    let blocked = pane();
+    assert_eq!(blocked["agent_session"], expected_session);
+    assert_eq!(blocked["blocked_summary"], expected_blocker);
+    let agent = run_cli_json(&socket_path, &["agent", "get", pane_id]);
+    assert_eq!(agent["result"]["agent"]["agent_session"], expected_session);
+    assert_eq!(
+        agent["result"]["agent"]["blocked_summary"],
+        expected_blocker
+    );
+    let event = send_request(
+        &socket_path,
+        &serde_json::json!({
+            "id": "blocked",
+            "method": "events.wait",
+            "params": {
+                "match_event": {
+                    "event": "pane_agent_status_changed",
+                    "pane_id": pane_id, "agent_status": "blocked"
+                },
+                "timeout_ms": 1000
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        event["result"]["event"]["data"]["blocked_summary"],
+        expected_blocker
+    );
+
+    assert!(
+        run_cli(&socket_path, &["pane", "send-keys", pane_id, "Enter"])
+            .status
+            .success()
+    );
+    assert!(wait_until(
+        Duration::from_secs(5),
+        Duration::from_millis(75),
+        || matches!(pane()["agent_status"].as_str(), Some("idle" | "done")),
+    ));
+    let unblocked = pane();
+    assert_eq!(unblocked["agent_session"], expected_session);
+    assert!(unblocked.get("blocked_summary").is_none());
+    let agent = run_cli_json(&socket_path, &["agent", "get", pane_id]);
+    assert!(agent["result"]["agent"].get("blocked_summary").is_none());
+
+    cleanup_spawned_herdr(herdr, base);
+}
+
+#[test]
 fn vibe_launch_flags_survive_server_restart_with_native_resume() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -2114,12 +2216,23 @@ fn vibe_launch_flags_survive_server_restart_with_native_resume() {
             "8000",
             "--",
             "--auto-approve",
+            "--resume=initial-session",
         ],
     );
     assert_eq!(
         fs::read_to_string(&invocations).unwrap_or_default(),
-        "--auto-approve\n"
+        "--auto-approve --resume=initial-session\n"
     );
+    let assert_live_session = || {
+        let agent = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+        assert_eq!(
+            agent["result"]["agent"]["agent_session"],
+            serde_json::json!({
+                "source": "mistral-vibe", "agent": "vibe", "kind": "id", "value": "session-0",
+            })
+        );
+    };
+    assert_live_session();
 
     assert!(run_cli(&socket_path, &["server", "stop"]).status.success());
     let pid = herdr.child.process_id();
@@ -2145,12 +2258,14 @@ fn vibe_launch_flags_survive_server_restart_with_native_resume() {
         .lines()
         .map(str::to_owned)
         .collect();
-    assert_eq!(lines[0], "--auto-approve");
-    assert!(
-        lines[1].contains("--auto-approve") && lines[1].contains("--resume session-0"),
-        "restored vibe invocation lost flags or resume: {:?}",
-        lines[1]
+    assert_eq!(
+        lines,
+        [
+            "--auto-approve --resume=initial-session",
+            "--auto-approve --resume session-0"
+        ]
     );
+    assert_live_session();
 
     cleanup_spawned_herdr(restarted, base);
 }

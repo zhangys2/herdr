@@ -202,6 +202,40 @@ fn pinned_field_defaults_false_and_is_always_published() {
 }
 
 #[test]
+fn blocked_summary_is_optional_on_panes_agents_and_status_events() {
+    fn roundtrip<T: serde::de::DeserializeOwned + serde::Serialize>(
+        mut payload: serde_json::Value,
+    ) {
+        let result =
+            serde_json::to_value(serde_json::from_value::<T>(payload.clone()).unwrap()).unwrap();
+        assert!(result.get("blocked_summary").is_none());
+
+        let summary = serde_json::json!({
+            "kind": "permission_approval",
+            "prompt": "Permission for the bash tool",
+            "choices": ["Allow once", "Deny"]
+        });
+        payload["blocked_summary"] = summary.clone();
+        let result = serde_json::to_value(serde_json::from_value::<T>(payload).unwrap()).unwrap();
+        assert_eq!(result["blocked_summary"], summary);
+    }
+
+    let status = serde_json::json!({
+        "terminal_id": "term", "pane_id": "w1:p1", "workspace_id": "w1",
+        "tab_id": "w1:t1", "focused": false, "agent_status": "blocked", "revision": 0
+    });
+    roundtrip::<PaneInfo>(status.clone());
+    roundtrip::<AgentInfo>(status);
+    roundtrip::<PaneAgentStatusChangedEvent>(serde_json::json!({
+        "pane_id": "w1:p1", "workspace_id": "w1", "agent_status": "blocked"
+    }));
+    roundtrip::<EventData>(serde_json::json!({
+        "type": "pane_agent_status_changed", "pane_id": "w1:p1", "workspace_id": "w1",
+        "agent_status": "blocked"
+    }));
+}
+
+#[test]
 fn agent_info_busy_children_is_optional_on_the_wire() {
     let agent = |extra: serde_json::Value| -> AgentInfo {
         let mut value = serde_json::json!({
@@ -985,6 +1019,7 @@ fn worktree_request_and_response_round_trip() {
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
                 pinned: false,
+                blocked_summary: None,
                 agent_session: None,
                 scroll: None,
                 revision: 0,
@@ -1416,6 +1451,7 @@ fn create_response_round_trips_with_root_pane() {
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
                 pinned: false,
+                blocked_summary: None,
                 agent_session: None,
                 scroll: None,
                 revision: 0,
