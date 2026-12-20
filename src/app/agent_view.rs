@@ -512,7 +512,7 @@ mod tests {
             Some(Agent::Claude),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             std::time::Instant::now(),

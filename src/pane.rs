@@ -262,6 +262,7 @@ async fn publish_state_changed_event(
     agent: Option<Agent>,
     state: AgentState,
     visible_blocker: bool,
+    blocked_summary: Option<crate::api::schema::BlockedSummary>,
     visible_working: bool,
     process_exited: bool,
     observed_at: std::time::Instant,
@@ -275,6 +276,7 @@ async fn publish_state_changed_event(
             agent,
             state,
             visible_blocker,
+            blocked_summary,
             visible_working,
             process_exited,
             observed_at,
@@ -293,12 +295,14 @@ async fn publish_agent_process_detected_event(
     state_events: mpsc::Sender<AppEvent>,
     pane_id: PaneId,
     agent: Agent,
+    launch_session: Option<crate::agent_resume::PersistedAgentSession>,
     observed_at: std::time::Instant,
 ) {
     if let Err(e) = state_events
         .send(AppEvent::AgentProcessDetected {
             pane_id,
             agent,
+            launch_session,
             observed_at,
         })
         .await
@@ -336,11 +340,12 @@ async fn publish_codex_prompt_observation(
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct AgentDetectionPublishUpdate {
     state: AgentState,
     visible_idle: bool,
     visible_blocker: bool,
+    blocked_summary: Option<crate::api::schema::BlockedSummary>,
     visible_working: bool,
     process_exited: bool,
 }
@@ -362,7 +367,8 @@ async fn apply_agent_detection_publish_update(
     *last_visible_idle = update.visible_idle;
     *last_visible_blocker = update.visible_blocker;
     *last_visible_working = update.visible_working;
-    *last_visible_signal_refresh = if update.visible_blocker || update.visible_working {
+    *last_visible_signal_refresh = if update.state == AgentState::Blocked || update.visible_working
+    {
         Some(observed_at)
     } else {
         None
@@ -376,6 +382,7 @@ async fn apply_agent_detection_publish_update(
         agent,
         update.state,
         update.visible_blocker,
+        update.blocked_summary,
         update.visible_working,
         update.process_exited,
         observed_at,
@@ -845,6 +852,7 @@ struct ProcessProbeResult {
     /// The process that identified as `agent`, which need not lead its job.
     agent_pid: Option<u32>,
     process_name: Option<String>,
+    launch_session: Option<crate::agent_resume::PersistedAgentSession>,
 }
 
 fn agent_hint_for_foreground_job_members(
@@ -891,6 +899,17 @@ fn process_probe_result(
         agent: Some(agent),
         agent_pid: Some(agent_pid),
         process_name: Some(process_name),
+        launch_session: (agent == Agent::Vibe)
+            .then(|| {
+                let argv = job
+                    .processes
+                    .iter()
+                    .find(|process| process.pid == agent_pid)?
+                    .argv
+                    .as_deref()?;
+                crate::agent_resume::persisted_session_from_launch_args(agent, argv.get(1..)?)
+            })
+            .flatten(),
     }
 }
 
@@ -946,6 +965,7 @@ fn probe_foreground_process_from_jobs(
             agent: None,
             agent_pid: None,
             process_name: None,
+            launch_session: None,
         };
     }
 
@@ -955,6 +975,7 @@ fn probe_foreground_process_from_jobs(
         agent: None,
         agent_pid: None,
         process_name: None,
+        launch_session: None,
     }
 }
 
@@ -1176,6 +1197,7 @@ fn spawn_basic_detection_task(
                                 state_events.clone(),
                                 pane_id,
                                 agent,
+                                probe.launch_session,
                                 now,
                             )
                             .await;
@@ -1286,6 +1308,7 @@ fn spawn_basic_detection_task(
                     state: new_state,
                     visible_idle,
                     visible_blocker,
+                    blocked_summary,
                     visible_working,
                     process_exited: publish_process_exited,
                 } => {
@@ -1297,6 +1320,7 @@ fn spawn_basic_detection_task(
                             state: new_state,
                             visible_idle,
                             visible_blocker,
+                            blocked_summary,
                             visible_working,
                             process_exited: publish_process_exited,
                         },
@@ -3194,6 +3218,7 @@ impl PaneRuntime {
                                             state_events.clone(),
                                             pane_id,
                                             agent,
+                                            probe.launch_session,
                                             now,
                                         )
                                         .await;
@@ -3327,6 +3352,7 @@ impl PaneRuntime {
                             state: new_state,
                             visible_idle,
                             visible_blocker,
+                            blocked_summary,
                             visible_working,
                             process_exited: publish_process_exited,
                         } => {
@@ -3338,6 +3364,7 @@ impl PaneRuntime {
                                     state: new_state,
                                     visible_idle,
                                     visible_blocker,
+                                    blocked_summary,
                                     visible_working,
                                     process_exited: publish_process_exited,
                                 },
@@ -6796,6 +6823,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
+            None,
             false,
             false,
             std::time::Instant::now(),
@@ -6834,6 +6862,7 @@ mod tests {
                 agent: Some(Agent::Pi),
                 state: AgentState::Idle,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: false,
                 process_exited: false,
                 observed_at: _,
@@ -6850,6 +6879,7 @@ mod tests {
             skip_state_update: false,
             visible_idle: false,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
         };
         let mut last_ready = false;
@@ -6881,7 +6911,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let working = crate::detect::AgentDetection {
             state: AgentState::Working,
-            ..detection
+            ..detection.clone()
         };
         publish_codex_prompt_observation(
             &tx,

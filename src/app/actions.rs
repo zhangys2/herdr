@@ -178,6 +178,8 @@ pub struct PaneStateUpdate {
     pub state: AgentState,
     pub seen: bool,
     pub agent_status: crate::api::schema::AgentStatus,
+    pub blocked_summary: Option<crate::api::schema::BlockedSummary>,
+    pub blocked_summary_changed: bool,
     pub presentation: crate::terminal::EffectivePresentation,
     pub agent_name_changed: bool,
     pub agent_released: bool,
@@ -307,6 +309,7 @@ impl AppState {
                 let previous_agent_exited = terminal.agent_exited();
                 let mutation = terminal.expire_agent_metadata_at(scheduled_deadline, now)?;
                 let agent_exited = terminal.agent_exited();
+                let blocked_summary = terminal.blocked_summary();
                 let change = mutation.effective_state_change?;
                 let seen = self.apply_pane_state_change(ws_idx, pane_id, &change, false)?;
                 let previous_agent_status = agent_status_with_exit(
@@ -329,6 +332,8 @@ impl AppState {
                     state: change.state,
                     seen,
                     agent_status,
+                    blocked_summary,
+                    blocked_summary_changed: false,
                     presentation: change.presentation.clone(),
                     agent_name_changed: false,
                     agent_released: false,
@@ -1463,10 +1468,11 @@ impl AppState {
             AppEvent::AgentProcessDetected {
                 pane_id,
                 agent,
+                launch_session,
                 observed_at,
             } => self
                 .update_terminal_state(pane_id, |terminal| {
-                    Some(terminal.set_detected_agent_process_at(agent, observed_at))
+                    Some(terminal.set_detected_agent_process_at(agent, launch_session, observed_at))
                 })
                 .into_iter()
                 .collect(),
@@ -1481,6 +1487,7 @@ impl AppState {
                 agent,
                 state,
                 visible_blocker,
+                blocked_summary,
                 visible_working,
                 process_exited,
                 observed_at,
@@ -1491,7 +1498,7 @@ impl AppState {
                             agent,
                             state,
                             visible_blocker,
-                            false,
+                            blocked_summary,
                             visible_working,
                             process_exited,
                             observed_at,
@@ -1745,10 +1752,13 @@ impl AppState {
             completion_reset,
             previous_agent_exited,
             agent_exited,
+            blocked_summary,
+            blocked_summary_changed,
         ) = {
             let terminal = self.terminals.get_mut(&terminal_id)?;
             let previous_agent_name = terminal.agent_name.clone();
             let previous_agent_exited = terminal.agent_exited();
+            let previous_blocked_summary = terminal.blocked_summary();
             let had_completion = terminal.last_agent_completion_seq.is_some() || !previous_seen;
             let resume_revision = terminal.reported_resume_revision();
             let mutation = update(terminal);
@@ -1769,8 +1779,11 @@ impl AppState {
             let managed_changed = terminal.reconcile_managed_agent_at(now, false);
             let suppress_acquisition_completion = terminal.finish_agent_process_acquisition();
             let agent_name_changed = terminal.agent_name != previous_agent_name;
+            let blocked_summary = terminal.blocked_summary();
+            let blocked_summary_changed = blocked_summary != previous_blocked_summary;
             let unchanged_change = (mutation.agent_released
                 || agent_name_changed
+                || blocked_summary_changed
                 || (completion_reset && had_completion))
                 .then(|| terminal.unchanged_effective_state_change_at(now));
             let agent_exited = terminal.agent_exited();
@@ -1783,6 +1796,8 @@ impl AppState {
                 completion_reset,
                 previous_agent_exited,
                 agent_exited,
+                blocked_summary,
+                blocked_summary_changed,
             )
         };
         if completion_reset {
@@ -1795,7 +1810,8 @@ impl AppState {
         let agent_released = mutation.agent_released;
         let change = mutation.effective_state_change.or(unchanged_change)?;
         let suppress_completion = force_suppress_completion
-            || (change.state == AgentState::Idle && suppress_acquisition_completion);
+            || (change.state == AgentState::Idle && suppress_acquisition_completion)
+            || (change.state == change.previous_state && blocked_summary_changed);
         if change.previous_state != change.state {
             self.next_agent_state_change_seq += 1;
             if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
@@ -1831,6 +1847,8 @@ impl AppState {
             state: change.state,
             seen,
             agent_status,
+            blocked_summary,
+            blocked_summary_changed,
             presentation: change.presentation.clone(),
             agent_name_changed,
             agent_released,
@@ -1865,7 +1883,7 @@ impl AppState {
                     agent,
                     AgentState::Idle,
                     false,
-                    true,
+                    None,
                     false,
                     true,
                     observed_at,
@@ -3058,6 +3076,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3096,6 +3115,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3129,6 +3149,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3151,6 +3172,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3172,6 +3194,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state,
             visible_blocker: state == AgentState::Blocked,
+            blocked_summary: None,
             visible_working: state == AgentState::Working,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3200,6 +3223,7 @@ mod tests {
             app.handle_app_event(AppEvent::AgentProcessDetected {
                 pane_id,
                 agent: Agent::Pi,
+                launch_session: None,
                 observed_at: Instant::now(),
             });
         }
@@ -3209,6 +3233,7 @@ mod tests {
                 agent: Some(Agent::Pi),
                 state,
                 visible_blocker: state == AgentState::Blocked,
+                blocked_summary: None,
                 visible_working: state == AgentState::Working,
                 process_exited: false,
                 observed_at: Instant::now(),
@@ -3289,6 +3314,7 @@ mod tests {
                     agent: Some(Agent::Pi),
                     state,
                     visible_blocker: state == AgentState::Blocked,
+                    blocked_summary: None,
                     visible_working: state == AgentState::Working,
                     process_exited: false,
                     observed_at: Instant::now(),
@@ -3329,6 +3355,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Unknown,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: Instant::now(),
@@ -3397,6 +3424,7 @@ mod tests {
                         agent: Some(Agent::Claude),
                         state,
                         visible_blocker: false,
+                        blocked_summary: None,
                         visible_working: state == AgentState::Working,
                         process_exited: false,
                         observed_at: Instant::now(),
@@ -3445,6 +3473,7 @@ mod tests {
         state.handle_app_event(AppEvent::AgentProcessDetected {
             pane_id,
             agent: Agent::Pi,
+            launch_session: None,
             observed_at: Instant::now(),
         });
         let direct_idle = state
@@ -3453,6 +3482,7 @@ mod tests {
                 agent: Some(Agent::Pi),
                 state: AgentState::Idle,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: false,
                 process_exited: false,
                 observed_at: Instant::now(),
@@ -3464,6 +3494,7 @@ mod tests {
         state.handle_app_event(AppEvent::AgentProcessDetected {
             pane_id,
             agent: Agent::Pi,
+            launch_session: None,
             observed_at: Instant::now(),
         });
         for agent_state in [AgentState::Working, AgentState::Blocked] {
@@ -3472,6 +3503,7 @@ mod tests {
                 agent: Some(Agent::Pi),
                 state: agent_state,
                 visible_blocker: agent_state == AgentState::Blocked,
+                blocked_summary: None,
                 visible_working: agent_state == AgentState::Working,
                 process_exited: false,
                 observed_at: Instant::now(),
@@ -3483,6 +3515,7 @@ mod tests {
                 agent: Some(Agent::Pi),
                 state: AgentState::Idle,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: false,
                 process_exited: false,
                 observed_at: Instant::now(),
@@ -3500,6 +3533,7 @@ mod tests {
         state.handle_app_event(AppEvent::AgentProcessDetected {
             pane_id,
             agent: Agent::Codex,
+            launch_session: None,
             observed_at: Instant::now(),
         });
         state.handle_app_event(AppEvent::StateChanged {
@@ -3507,6 +3541,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: true,
             process_exited: false,
             observed_at: Instant::now(),
@@ -3517,6 +3552,7 @@ mod tests {
                 agent: Some(Agent::Codex),
                 state: AgentState::Idle,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: false,
                 process_exited: true,
                 observed_at: Instant::now(),
@@ -3562,6 +3598,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3586,6 +3623,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3618,6 +3656,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3629,6 +3668,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: true,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3652,6 +3692,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3677,6 +3718,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3704,6 +3746,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -3813,6 +3856,7 @@ mod tests {
             agent: Some(Agent::Vibe),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: Instant::now(),
@@ -3884,6 +3928,7 @@ mod tests {
         state.handle_app_event(AppEvent::AgentProcessDetected {
             pane_id,
             agent: Agent::Pi,
+            launch_session: None,
             observed_at: std::time::Instant::now(),
         });
         state.handle_app_event(AppEvent::AgentResumeReported {
@@ -3901,6 +3946,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: true,
             observed_at: std::time::Instant::now(),
@@ -3964,6 +4010,7 @@ mod tests {
         state.handle_app_event(AppEvent::AgentProcessDetected {
             pane_id,
             agent: Agent::Pi,
+            launch_session: None,
             observed_at: std::time::Instant::now(),
         });
         state.handle_app_event(AppEvent::HookStateReported {
@@ -4029,6 +4076,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4047,6 +4095,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Blocked,
             visible_blocker: true,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4077,6 +4126,7 @@ mod tests {
             agent: Some(Agent::Claude),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4100,6 +4150,7 @@ mod tests {
             agent: Some(Agent::Claude),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4126,6 +4177,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: true,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4186,6 +4238,7 @@ mod tests {
             agent: Some(Agent::Devin),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4318,6 +4371,7 @@ mod tests {
             agent: Some(Agent::Droid),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4347,6 +4401,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4373,6 +4428,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4396,6 +4452,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -4417,6 +4474,7 @@ mod tests {
             agent: Some(Agent::Pi),
             state: AgentState::Blocked,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),

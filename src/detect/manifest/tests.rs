@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn blocked_details_use_the_latest_dialog_prompt_and_exclude_transcript_and_footer() {
+    let result = detect(
+        Agent::Vibe,
+        "Permission for the old tool\nAllow always\nDeny\nEnter select · Esc reject\n\
+         Permission for the bash tool\n❯ Allow once\nDeny\nEnter select · Esc reject\n1. history",
+    );
+    let blocker = result.blocked_summary.unwrap();
+    assert_eq!(blocker.kind, "permission_approval");
+    assert_eq!(
+        blocker.prompt.as_deref(),
+        Some("Permission for the bash tool")
+    );
+    assert_eq!(blocker.choices, ["Allow once", "Deny"]);
+    assert_eq!(blocker.summary, None);
+    assert!(detect(Agent::Vibe, "Usage 5% ctx\n> ")
+        .blocked_summary
+        .is_none());
+}
+
 // Codex is only a registry key here; behavior tests supply synthetic rules.
 fn remote_manifest(version: &str, state: &str, contains: &str) -> String {
     format!(

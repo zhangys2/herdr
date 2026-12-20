@@ -1167,7 +1167,9 @@ mod tests {
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
             pinned: false,
+            blocked_summary: None,
             agent_session: None,
+
             scroll: None,
             revision: 0,
         }

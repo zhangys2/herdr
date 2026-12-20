@@ -742,6 +742,7 @@ impl App {
         let agent_status = update.agent_status;
 
         if previous_agent_status != agent_status
+            || update.blocked_summary_changed
             || update.previous_presentation != update.presentation
         {
             let presentation = update.presentation.clone();
@@ -751,6 +752,7 @@ impl App {
                     pane_id,
                     workspace_id,
                     agent_status,
+                    blocked_summary: update.blocked_summary.clone(),
                     agent: update.agent_label.clone(),
                     title: presentation.title,
                     display_agent: presentation.display_agent,
@@ -1925,6 +1927,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -1934,6 +1937,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -2018,6 +2022,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -2027,6 +2032,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -2143,6 +2149,7 @@ mod tests {
                 agent: Some(Agent::Pi),
                 state: AgentState::Idle,
                 visible_blocker: false,
+                blocked_summary: None,
                 visible_working: false,
                 process_exited: true,
                 observed_at: std::time::Instant::now(),
@@ -2203,6 +2210,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: true,
             observed_at,
@@ -2385,12 +2393,12 @@ mod tests {
             .expect("test terminal should exist");
         terminal.respawn_shell_on_exit = true;
         let now = Instant::now();
-        terminal.set_detected_agent_process_at(Agent::Pi, now);
+        terminal.set_detected_agent_process_at(Agent::Pi, None, now);
         terminal.set_detected_state_with_screen_signals_at(
             Some(Agent::Pi),
             AgentState::Working,
             false,
-            false,
+            None,
             false,
             false,
             now + Duration::from_millis(1),
@@ -2399,7 +2407,7 @@ mod tests {
             Some(Agent::Pi),
             AgentState::Idle,
             false,
-            false,
+            None,
             false,
             true,
             now + Duration::from_millis(2),
@@ -2464,6 +2472,7 @@ mod tests {
             agent: Some(crate::detect::Agent::OpenCode),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: true,
             observed_at: std::time::Instant::now(),
@@ -2524,7 +2533,7 @@ mod tests {
                 Some(Agent::Codex),
                 AgentState::Idle,
                 false,
-                false,
+                None,
                 false,
                 true,
                 std::time::Instant::now(),
@@ -2588,6 +2597,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Working,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),
@@ -2608,6 +2618,7 @@ mod tests {
             agent: Some(Agent::Codex),
             state: AgentState::Idle,
             visible_blocker: false,
+            blocked_summary: None,
             visible_working: false,
             process_exited: false,
             observed_at: std::time::Instant::now(),

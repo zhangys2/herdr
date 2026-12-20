@@ -6,6 +6,8 @@ use std::{
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::api::schema::BlockedSummary;
+
 use super::{
     agent_label, manifest_update::ManifestVersion, parse_agent_label, Agent, AgentDetection,
     AgentState,
@@ -368,9 +370,9 @@ pub fn detect(agent: Agent, screen_content: &str) -> AgentDetection {
 
 pub fn detect_with_osc(agent: Agent, input: DetectionInput<'_>) -> AgentDetection {
     let Some(loaded) = load_manifest(agent) else {
-        return fallback_explain(Some(agent), None, false).into_detection();
+        return fallback_explain(Some(agent), None, false).into_detection(input);
     };
-    evaluate_loaded_manifest(agent, input, loaded, false).into_detection()
+    evaluate_loaded_manifest(agent, input, loaded, false).into_detection(input)
 }
 
 pub fn explain(agent: Agent, screen_content: &str) -> DetectionExplain {
@@ -418,15 +420,113 @@ pub fn explain_for_label(agent_label: &str, screen_content: &str) -> DetectionEx
 }
 
 impl DetectionExplain {
-    fn into_detection(self) -> AgentDetection {
+    fn into_detection(self, input: DetectionInput<'_>) -> AgentDetection {
+        let blocked_summary = self
+            .matched_rule
+            .filter(|rule| rule.state == AgentState::Blocked)
+            .map(|rule| describe_blocker(region(input, &rule.region), rule));
         AgentDetection {
             state: self.state,
+            blocked_summary,
             skip_state_update: self.skip_state_update,
             visible_idle: self.visible_idle,
             visible_blocker: self.visible_blocker,
             visible_working: self.visible_working,
         }
     }
+}
+
+pub(crate) fn blocker_text(text: &str) -> Option<String> {
+    let mut text = text
+        .split_whitespace()
+        .filter(|part| !part.chars().any(char::is_control))
+        .enumerate()
+        .flat_map(|(index, part)| (index > 0).then_some(' ').into_iter().chain(part.chars()));
+    let mut preview: String = text.by_ref().take(240).collect();
+    preview.truncate(preview.trim_end().len());
+    if text.next().is_some() {
+        preview.push('…');
+    }
+    (!preview.is_empty()).then_some(preview)
+}
+
+fn describe_blocker(text: &str, rule: MatchedRule) -> BlockedSummary {
+    let mut blocker = BlockedSummary {
+        kind: rule.id,
+        prompt: None,
+        choices: Vec::new(),
+        summary: None,
+    };
+    if matches!(rule.region.as_str(), "osc_title" | "osc_progress") {
+        blocker.summary = blocker_text(text);
+        return blocker;
+    }
+
+    let mut choices_open = false;
+    for line in text.lines().map(dialog_line) {
+        if starts_with_any(
+            line,
+            &[
+                "Permission for the ",
+                "Do you want to ",
+                "Would you like to ",
+                "Allow command?",
+                "Trust this folder?",
+                "Update available",
+                "Run a dynamic workflow?",
+            ],
+        ) {
+            blocker.prompt = blocker_text(line);
+            blocker.choices.clear();
+            choices_open = true;
+            continue;
+        }
+        if !choices_open {
+            continue;
+        }
+        if starts_with_any(line, &["enter ", "press ", "esc "]) {
+            choices_open = false;
+            continue;
+        }
+        let numbered = line
+            .split_once(". ")
+            .filter(|(number, _)| matches!(number.as_bytes(), [b'1'..=b'9']));
+        let label = if let Some((_, label)) = numbered {
+            label
+        } else if matches!(
+            line,
+            "Allow once"
+                | "Allow always"
+                | "Always allow"
+                | "Deny"
+                | "Accept"
+                | "Decline"
+                | "Yes"
+                | "No"
+        ) {
+            line
+        } else {
+            continue;
+        };
+        if let Some(label) = blocker_text(label) {
+            blocker.choices.push(label);
+            choices_open = blocker.choices.len() < 8;
+        }
+    }
+    blocker
+}
+
+fn starts_with_any(line: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| {
+        line.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    })
+}
+
+fn dialog_line(line: &str) -> &str {
+    line.trim_matches(|ch: char| {
+        ch.is_whitespace() || matches!(ch, '│' | '┃' | '❯' | '›' | '>' | '▸' | '●' | '○')
+    })
 }
 
 fn evaluate_loaded_manifest(

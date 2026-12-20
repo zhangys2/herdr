@@ -1345,6 +1345,7 @@ fn wait_matched_response(request_id: &str, event: serde_json::Value) -> String {
                     pane_id: data.pane_id,
                     workspace_id: data.workspace_id,
                     agent_status: data.agent_status,
+                    blocked_summary: data.blocked_summary,
                     agent: data.agent,
                     title: data.title,
                     display_agent: data.display_agent,
@@ -1664,6 +1665,8 @@ mod tests {
                 pane_id: "pane".into(),
                 workspace_id: "workspace".into(),
                 agent_status: crate::api::schema::AgentStatus::Working,
+                blocked_summary: None,
+
                 agent: Some("vibe".into()),
                 title: None,
                 display_agent: None,

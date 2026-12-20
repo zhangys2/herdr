@@ -87,6 +87,7 @@ pub enum AppEvent {
     AgentProcessDetected {
         pane_id: PaneId,
         agent: Agent,
+        launch_session: Option<crate::agent_resume::PersistedAgentSession>,
         observed_at: Instant,
     },
     /// The current Codex input screen is visible during managed startup.
@@ -97,6 +98,7 @@ pub enum AppEvent {
         agent: Option<Agent>,
         state: AgentState,
         visible_blocker: bool,
+        blocked_summary: Option<crate::api::schema::BlockedSummary>,
         visible_working: bool,
         process_exited: bool,
         observed_at: Instant,

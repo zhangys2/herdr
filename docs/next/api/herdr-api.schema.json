@@ -80,6 +80,36 @@
           ],
           "type": "string"
         },
+        "BlockedSummary": {
+          "properties": {
+            "choices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "description": "The matched detection rule ID, or `reported_blocker` for an agent-reported state.",
+              "type": "string"
+            },
+            "prompt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
         "EventData": {
           "oneOf": [
             {
@@ -672,6 +702,16 @@
                 "agent_status": {
                   "$ref": "#/schemas/event/$defs/AgentStatus"
                 },
+                "blocked_summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/BlockedSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "display_agent": {
                   "type": [
                     "string",
@@ -778,6 +818,16 @@
             },
             "agent_status": {
               "$ref": "#/schemas/event/$defs/AgentStatus"
+            },
+            "blocked_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/BlockedSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "cwd": {
               "type": [
@@ -6465,6 +6515,36 @@
           ],
           "type": "string"
         },
+        "BlockedSummary": {
+          "properties": {
+            "choices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "description": "The matched detection rule ID, or `reported_blocker` for an agent-reported state.",
+              "type": "string"
+            },
+            "prompt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
         "PaneAgentStatusChangedEvent": {
           "properties": {
             "agent": {
@@ -6475,6 +6555,16 @@
             },
             "agent_status": {
               "$ref": "#/schemas/subscription_event/$defs/AgentStatus"
+            },
+            "blocked_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/subscription_event/$defs/BlockedSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "display_agent": {
               "type": [
@@ -6688,6 +6778,16 @@
             },
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
+            },
+            "blocked_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/BlockedSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "busy_children": {
               "description": "Running processes in the pane's session other than its shell and the\nagent process, such as background commands. Includes the agent's own\nhelper processes. Only present on `agent.get` while the agent process is\nidentified; omitted otherwise.",
@@ -6931,6 +7031,36 @@
             "exited"
           ],
           "type": "string"
+        },
+        "BlockedSummary": {
+          "properties": {
+            "choices": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "description": "The matched detection rule ID, or `reported_blocker` for an agent-reported state.",
+              "type": "string"
+            },
+            "prompt": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         },
         "ClientWindowTitleReason": {
           "enum": [
@@ -7540,6 +7670,16 @@
                 "agent_status": {
                   "$ref": "#/schemas/success_response/$defs/AgentStatus"
                 },
+                "blocked_summary": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/BlockedSummary"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "display_agent": {
                   "type": [
                     "string",
@@ -8041,6 +8181,16 @@
             },
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
+            },
+            "blocked_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/BlockedSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "cwd": {
               "type": [
