@@ -748,10 +748,16 @@ fn server_start_restores_legacy_session_through_api_identity() {
     fs::create_dir_all(&data_dir).unwrap();
     let pion_cwd = pion_cwd.to_str().expect("test cwd should be UTF-8");
     let herdr_cwd = herdr_cwd.to_str().expect("test cwd should be UTF-8");
-    let legacy_session = include_str!("../fixtures/session/legacy-pre-tabs-v2.json")
-        .replace("/tmp/pion", pion_cwd)
-        .replace("/tmp/herdr", herdr_cwd);
-    fs::write(data_dir.join("session.json"), legacy_session).unwrap();
+    let legacy_fixture = include_str!("../fixtures/session/legacy-pre-tabs-v2.json");
+    let re = regex::Regex::new(r"/tmp/pion|/tmp/herdr").unwrap();
+    let legacy_session = re.replace_all(legacy_fixture, |caps: &regex::Captures| {
+        if &caps[0] == "/tmp/pion" {
+            pion_cwd
+        } else {
+            herdr_cwd
+        }
+    });
+    fs::write(data_dir.join("session.json"), legacy_session.as_bytes()).unwrap();
 
     let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
     wait_for_socket(&socket_path, Duration::from_secs(5));
