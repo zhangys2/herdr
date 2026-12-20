@@ -1469,10 +1469,25 @@ impl AppState {
                 pane_id,
                 agent,
                 launch_session,
+                launch_telemetry,
                 observed_at,
             } => self
                 .update_terminal_state(pane_id, |terminal| {
-                    Some(terminal.set_detected_agent_process_at(agent, launch_session, observed_at))
+                    Some(terminal.set_detected_agent_process_at(
+                        agent,
+                        launch_session,
+                        launch_telemetry,
+                        observed_at,
+                    ))
+                })
+                .into_iter()
+                .collect(),
+            AppEvent::VibeContextObserved {
+                pane_id,
+                context_pct,
+            } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    terminal.observe_vibe_context_pct(context_pct)
                 })
                 .into_iter()
                 .collect(),
@@ -1604,6 +1619,7 @@ impl AppState {
                 source,
                 agent_label,
                 applies_to_source,
+                telemetry,
                 title,
                 display_agent,
                 state_labels,
@@ -1618,6 +1634,7 @@ impl AppState {
                         source,
                         agent_label,
                         applies_to_source,
+                        telemetry,
                         title,
                         display_agent,
                         state_labels,
@@ -1811,7 +1828,9 @@ impl AppState {
         let change = mutation.effective_state_change.or(unchanged_change)?;
         let suppress_completion = force_suppress_completion
             || (change.state == AgentState::Idle && suppress_acquisition_completion)
-            || (change.state == change.previous_state && blocked_summary_changed);
+            || (change.state == change.previous_state
+                && (blocked_summary_changed
+                    || change.previous_presentation.telemetry != change.presentation.telemetry));
         if change.previous_state != change.state {
             self.next_agent_state_change_seq += 1;
             if let Some(terminal) = self.terminals.get_mut(&terminal_id) {
@@ -3224,6 +3243,7 @@ mod tests {
                 pane_id,
                 agent: Agent::Pi,
                 launch_session: None,
+                launch_telemetry: Default::default(),
                 observed_at: Instant::now(),
             });
         }
@@ -3474,6 +3494,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: Instant::now(),
         });
         let direct_idle = state
@@ -3495,6 +3516,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: Instant::now(),
         });
         for agent_state in [AgentState::Working, AgentState::Blocked] {
@@ -3534,6 +3556,7 @@ mod tests {
             pane_id,
             agent: Agent::Codex,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: Instant::now(),
         });
         state.handle_app_event(AppEvent::StateChanged {
@@ -3929,6 +3952,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: std::time::Instant::now(),
         });
         state.handle_app_event(AppEvent::AgentResumeReported {
@@ -4011,6 +4035,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: std::time::Instant::now(),
         });
         state.handle_app_event(AppEvent::HookStateReported {

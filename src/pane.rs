@@ -296,6 +296,7 @@ async fn publish_agent_process_detected_event(
     pane_id: PaneId,
     agent: Agent,
     launch_session: Option<crate::agent_resume::PersistedAgentSession>,
+    launch_telemetry: crate::api::schema::AgentTelemetry,
     observed_at: std::time::Instant,
 ) {
     if let Err(e) = state_events
@@ -303,6 +304,7 @@ async fn publish_agent_process_detected_event(
             pane_id,
             agent,
             launch_session,
+            launch_telemetry,
             observed_at,
         })
         .await
@@ -337,6 +339,31 @@ async fn publish_codex_prompt_observation(
         .await
     {
         warn!(pane = pane_id.raw(), %err, "failed to deliver Codex prompt observation");
+    }
+}
+
+async fn publish_vibe_context_observation(
+    state_events: &mpsc::Sender<AppEvent>,
+    pane_id: PaneId,
+    agent: Option<Agent>,
+    content: &str,
+    process_exited: bool,
+    last_context_pct: &mut Option<u8>,
+) {
+    let context_pct = (agent == Some(Agent::Vibe) && !process_exited)
+        .then(|| crate::detect::telemetry::vibe_context_pct(content))
+        .flatten();
+    if *last_context_pct != context_pct {
+        *last_context_pct = context_pct;
+        if let Err(err) = state_events
+            .send(AppEvent::VibeContextObserved {
+                pane_id,
+                context_pct,
+            })
+            .await
+        {
+            warn!(pane = pane_id.raw(), %err, "failed to deliver Vibe context observation");
+        }
     }
 }
 
@@ -853,6 +880,7 @@ struct ProcessProbeResult {
     agent_pid: Option<u32>,
     process_name: Option<String>,
     launch_session: Option<crate::agent_resume::PersistedAgentSession>,
+    launch_telemetry: crate::api::schema::AgentTelemetry,
 }
 
 fn agent_hint_for_foreground_job_members(
@@ -893,6 +921,12 @@ fn process_probe_result(
     pid: u32,
     (agent, process_name, agent_pid): (Agent, String, u32),
 ) -> ProcessProbeResult {
+    let argv = job
+        .processes
+        .iter()
+        .find(|process| process.pid == agent_pid)
+        .and_then(|process| process.argv.as_deref())
+        .unwrap_or_default();
     ProcessProbeResult {
         process_group_id: Some(job.process_group_id),
         foreground_is_pane_shell: job.processes.iter().any(|process| process.pid == pid),
@@ -900,16 +934,9 @@ fn process_probe_result(
         agent_pid: Some(agent_pid),
         process_name: Some(process_name),
         launch_session: (agent == Agent::Vibe)
-            .then(|| {
-                let argv = job
-                    .processes
-                    .iter()
-                    .find(|process| process.pid == agent_pid)?
-                    .argv
-                    .as_deref()?;
-                crate::agent_resume::persisted_session_from_launch_args(agent, argv.get(1..)?)
-            })
+            .then(|| crate::agent_resume::persisted_session_from_launch_args(agent, argv.get(1..)?))
             .flatten(),
+        launch_telemetry: crate::detect::telemetry::launch_telemetry(agent, argv),
     }
 }
 
@@ -966,6 +993,7 @@ fn probe_foreground_process_from_jobs(
             agent_pid: None,
             process_name: None,
             launch_session: None,
+            launch_telemetry: Default::default(),
         };
     }
 
@@ -976,6 +1004,7 @@ fn probe_foreground_process_from_jobs(
         agent_pid: None,
         process_name: None,
         launch_session: None,
+        launch_telemetry: Default::default(),
     }
 }
 
@@ -1028,6 +1057,7 @@ fn spawn_basic_detection_task(
         let mut release_was_active = false;
         let mut last_detection_text = DetectionTextCache::default();
         let mut last_screen_scan_detection_content_seq = None;
+        let mut last_vibe_context_pct = None;
         let mut agent_startup_grace_until = None;
         let mut pending_idle = PendingIdleConfirmation::default();
         let mut last_codex_prompt_ready = false;
@@ -1075,6 +1105,7 @@ fn spawn_basic_detection_task(
                 release_was_active = false;
                 last_detection_text.clear();
                 last_screen_scan_detection_content_seq = None;
+                last_vibe_context_pct = None;
                 agent_startup_grace_until = None;
                 pending_idle.clear();
                 agent_job = AgentJobTracker::default();
@@ -1182,6 +1213,7 @@ fn spawn_basic_detection_task(
                         pending_idle.clear();
                         last_codex_prompt_ready = false;
                         last_screen_scan_detection_content_seq = None;
+                        last_vibe_context_pct = None;
                         // A replacement agent must not inherit OSC evidence
                         // from the previous process; a first acquisition keeps
                         // the evidence its own process already emitted.
@@ -1198,6 +1230,7 @@ fn spawn_basic_detection_task(
                                 pane_id,
                                 agent,
                                 probe.launch_session,
+                                probe.launch_telemetry,
                                 now,
                             )
                             .await;
@@ -1257,6 +1290,15 @@ fn spawn_basic_detection_task(
                 .refresh(agent, &content_seq, || terminal.detection_text_for_cache());
             let content = &last_detection_text.text;
             last_screen_scan_detection_content_seq = current_detection_content_seq;
+            publish_vibe_context_observation(
+                &state_events,
+                pane_id,
+                agent,
+                content,
+                process_exited,
+                &mut last_vibe_context_pct,
+            )
+            .await;
             let osc_title = terminal.agent_osc_title();
             let osc_progress = terminal.agent_osc_progress();
             let screen_detection = detection_update_for_publish_with_osc(
@@ -2991,6 +3033,7 @@ impl PaneRuntime {
                 let mut last_visible_signal_refresh = None;
                 let mut last_detection_text = DetectionTextCache::default();
                 let mut last_screen_scan_detection_content_seq = None;
+                let mut last_vibe_context_pct = None;
                 let mut agent_startup_grace_until = None;
                 let mut pending_idle = PendingIdleConfirmation::default();
                 let mut last_codex_prompt_ready = false;
@@ -3048,6 +3091,7 @@ impl PaneRuntime {
                         last_visible_signal_refresh = None;
                         last_detection_text.clear();
                         last_screen_scan_detection_content_seq = None;
+                        last_vibe_context_pct = None;
                         agent_startup_grace_until = None;
                         pending_idle.clear();
                         agent_job = AgentJobTracker::default();
@@ -3198,6 +3242,7 @@ impl PaneRuntime {
                                     pending_idle.clear();
                                     last_codex_prompt_ready = false;
                                     last_screen_scan_detection_content_seq = None;
+                                    last_vibe_context_pct = None;
                                     // A replacement agent must not inherit OSC
                                     // evidence from the previous process; a first
                                     // acquisition keeps the evidence its own
@@ -3219,6 +3264,7 @@ impl PaneRuntime {
                                             pane_id,
                                             agent,
                                             probe.launch_session,
+                                            probe.launch_telemetry,
                                             now,
                                         )
                                         .await;
@@ -3301,6 +3347,15 @@ impl PaneRuntime {
                         });
                     let content = &last_detection_text.text;
                     last_screen_scan_detection_content_seq = current_detection_content_seq;
+                    publish_vibe_context_observation(
+                        &state_events,
+                        pane_id,
+                        agent,
+                        content,
+                        process_exited,
+                        &mut last_vibe_context_pct,
+                    )
+                    .await;
                     let osc_title = terminal.agent_osc_title();
                     let osc_progress = terminal.agent_osc_progress();
                     let screen_detection = detection_update_for_publish_with_osc(

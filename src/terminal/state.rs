@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 // remains only for session-only/custom hook paths and fallback detection.
 // Process-exit updates clear matching hook authority before recomputing state.
 
-use crate::api::schema::BlockedSummary;
+use crate::api::schema::{AgentTelemetry, BlockedSummary};
 use crate::detect::{Agent, AgentState, ProgramStatus};
 use crate::terminal::TerminalId;
 
@@ -162,6 +162,8 @@ pub struct TerminalState {
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
     pub launch_argv: Option<Vec<String>>,
+    launch_telemetry: Option<(Agent, AgentTelemetry)>,
+    screen_context_pct: Option<u8>,
     pub pinned: bool,
     pub respawn_shell_on_exit: bool,
     recent_agent_process_exit: Option<RecentAgentProcessExit>,
@@ -209,6 +211,8 @@ impl TerminalState {
             last_agent_completion_seq: None,
             revision: 0,
             launch_argv: None,
+            launch_telemetry: None,
+            screen_context_pct: None,
             pinned: false,
             respawn_shell_on_exit: false,
             recent_agent_process_exit: None,
@@ -235,11 +239,13 @@ impl TerminalState {
         &mut self,
         agent: Agent,
         launch_session: Option<crate::agent_resume::PersistedAgentSession>,
+        mut launch_telemetry: AgentTelemetry,
         now: Instant,
     ) -> TerminalStateMutation {
-        let starts_acquisition = self.program_status.is_none()
-            && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false)
+        let accepts_process = self.program_status.is_none()
             && !self.detected_state_observed_before_release_suppression(Some(agent), now);
+        let starts_acquisition = accepts_process
+            && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false);
         let mut mutation = self.set_detected_state_with_screen_signals_at(
             Some(agent),
             AgentState::Unknown,
@@ -249,6 +255,27 @@ impl TerminalState {
             false,
             now,
         );
+        if accepts_process && !launch_telemetry.is_empty() {
+            let previous_telemetry = self.effective_telemetry(now, true);
+            if let Some((owner, previous)) = self.launch_telemetry.take() {
+                if owner == agent {
+                    launch_telemetry.model = launch_telemetry.model.or(previous.model);
+                    launch_telemetry.approval_mode =
+                        launch_telemetry.approval_mode.or(previous.approval_mode);
+                }
+            }
+            self.launch_telemetry = Some((agent, launch_telemetry));
+            let telemetry = self.effective_telemetry(now, true);
+            if previous_telemetry != telemetry {
+                self.revision = self.revision.saturating_add(1);
+                let change = mutation.effective_state_change.get_or_insert_with(|| {
+                    let mut change = self.unchanged_effective_state_change_at(now);
+                    change.previous_presentation.telemetry = previous_telemetry;
+                    change
+                });
+                change.presentation.telemetry = telemetry;
+            }
+        }
         if starts_acquisition {
             self.codex_prompt_ready = false;
             self.agent_process_acquisition_pending = true;
@@ -368,8 +395,52 @@ impl TerminalState {
     }
 
     pub fn with_launch_argv(mut self, argv: Vec<String>) -> Self {
-        self.launch_argv = Some(argv);
+        self.set_launch_argv(argv);
         self
+    }
+
+    pub fn set_launch_argv(&mut self, argv: Vec<String>) {
+        self.launch_telemetry = argv
+            .first()
+            .and_then(|command| crate::detect::identify_agent(command))
+            .and_then(|agent| {
+                let telemetry = crate::detect::telemetry::launch_telemetry(agent, &argv);
+                (!telemetry.is_empty()).then_some((agent, telemetry))
+            });
+        self.launch_argv = Some(argv);
+    }
+
+    fn clear_agent_telemetry(&mut self) {
+        self.launch_telemetry = None;
+        self.screen_context_pct = None;
+        for metadata in self.agent_metadata.values_mut() {
+            metadata.telemetry = AgentTelemetry::default();
+        }
+    }
+
+    pub(crate) fn observe_vibe_context_pct(
+        &mut self,
+        context_pct: Option<u8>,
+    ) -> Option<TerminalStateMutation> {
+        if self.detected_agent != Some(Agent::Vibe)
+            || self.agent_exited
+            || self.screen_context_pct == context_pct
+        {
+            return None;
+        }
+        let now = Instant::now();
+        let previous_presentation = self.effective_presentation_for_state_at(self.state, now);
+        self.screen_context_pct = context_pct;
+        Some(TerminalStateMutation {
+            effective_state_change: self.recompute_effective_state(
+                self.effective_agent_label().map(str::to_string),
+                self.effective_known_agent(),
+                self.state,
+                previous_presentation,
+                now,
+            ),
+            ..Default::default()
+        })
     }
 
     pub fn set_pinned(&mut self, pinned: bool) {
@@ -500,6 +571,7 @@ impl TerminalState {
     }
 
     fn reset_process_detection(&mut self) {
+        self.clear_agent_telemetry();
         self.detected_agent = None;
         self.fallback_state = AgentState::Unknown;
         self.fallback_visible_blocker = false;
@@ -627,6 +699,15 @@ impl TerminalState {
             };
         }
         self.detected_agent = if program_exited { None } else { agent };
+        if process_exited {
+            self.launch_telemetry = None;
+            self.screen_context_pct = None;
+            if !newer_custom_authority {
+                self.clear_agent_telemetry();
+            }
+        } else if agent != Some(Agent::Vibe) {
+            self.screen_context_pct = None;
+        }
         if process_exited || agent != Some(Agent::Codex) || fallback_state == AgentState::Blocked {
             self.codex_prompt_ready = false;
         }
@@ -2091,6 +2172,7 @@ impl TerminalState {
             agent_label,
             FullLifecycleHookSuppressionReason::HookClear,
         );
+        self.clear_agent_telemetry();
         if !process_owns_agent {
             self.detected_agent = None;
             self.fallback_state = AgentState::Unknown;
@@ -2552,7 +2634,7 @@ impl TerminalState {
         self.restore_error = None;
         self.codex_prompt_ready = false;
         self.detected_agent = Some(kind);
-        self.launch_argv = Some(argv);
+        self.set_launch_argv(argv);
         self.respawn_shell_on_exit = respawn_shell_on_exit;
         self.agent_process_acquisition_pending = true;
         self.managed_agent = Some(ManagedAgent {
@@ -2817,6 +2899,9 @@ impl TerminalState {
             return None;
         }
 
+        if previous_presentation.telemetry != presentation.telemetry {
+            self.revision = self.revision.saturating_add(1);
+        }
         self.state = state;
         Some(EffectiveStateChange {
             previous_agent_label,
@@ -6519,7 +6604,12 @@ mod tests {
 
         // And the agent proving it is alive again must not leave the pane
         // permanently unreachable by the name its owner assigned.
-        terminal.set_detected_agent_process_at(Agent::Pi, None, now + Duration::from_secs(1));
+        terminal.set_detected_agent_process_at(
+            Agent::Pi,
+            None,
+            Default::default(),
+            now + Duration::from_secs(1),
+        );
         assert_eq!(
             terminal.agent_name.as_deref(),
             Some("reviewer"),
@@ -6833,7 +6923,12 @@ mod tests {
             session_ref: crate::agent_resume::AgentSessionRef::id("codex-session").unwrap(),
         });
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
-        terminal.set_detected_agent_process_at(Agent::Codex, None, Instant::now());
+        terminal.set_detected_agent_process_at(
+            Agent::Codex,
+            None,
+            Default::default(),
+            Instant::now(),
+        );
         terminal.set_detected_state_with_screen_signals_at(
             Some(Agent::Codex),
             AgentState::Idle,
@@ -6927,7 +7022,12 @@ mod tests {
             "pane shell after agent exit remains exited"
         );
 
-        terminal.set_detected_agent_process_at(Agent::Pi, None, now + Duration::from_millis(2));
+        terminal.set_detected_agent_process_at(
+            Agent::Pi,
+            None,
+            Default::default(),
+            now + Duration::from_millis(2),
+        );
         assert!(!terminal.agent_exited());
 
         terminal.set_hook_authority(
@@ -6970,7 +7070,7 @@ mod tests {
         assert!(exit.agent_released);
         assert!(terminal.agent_exited());
 
-        terminal.set_detected_agent_process_at(Agent::Pi, None, now);
+        terminal.set_detected_agent_process_at(Agent::Pi, None, Default::default(), now);
         assert!(
             terminal.agent_exited(),
             "stale process detection must not clear exited"

@@ -236,6 +236,37 @@ fn blocked_summary_is_optional_on_panes_agents_and_status_events() {
 }
 
 #[test]
+fn agent_and_pane_telemetry_is_optional_on_the_wire() {
+    fn roundtrip<T: serde::de::DeserializeOwned + serde::Serialize>() {
+        let legacy = serde_json::json!({
+            "terminal_id": "term", "pane_id": "w1:p1", "workspace_id": "w1",
+            "tab_id": "w1:t1", "focused": false, "agent_status": "idle", "revision": 0
+        });
+        let fields = serde_json::json!({
+            "approval_mode": "on-request", "model": "live-model", "context_pct": 0
+        });
+        let output =
+            serde_json::to_value(serde_json::from_value::<T>(legacy.clone()).unwrap()).unwrap();
+        for key in fields.as_object().unwrap().keys() {
+            assert!(!output.as_object().unwrap().contains_key(key));
+        }
+
+        let mut payload = legacy;
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let output = serde_json::to_value(serde_json::from_value::<T>(payload).unwrap()).unwrap();
+        for (key, value) in fields.as_object().unwrap() {
+            assert_eq!(&output[key], value);
+        }
+    }
+
+    roundtrip::<AgentInfo>();
+    roundtrip::<PaneInfo>();
+}
+
+#[test]
 fn agent_info_busy_children_is_optional_on_the_wire() {
     let agent = |extra: serde_json::Value| -> AgentInfo {
         let mut value = serde_json::json!({
@@ -1015,6 +1046,7 @@ fn worktree_request_and_response_round_trip() {
                 terminal_title: None,
                 terminal_title_stripped: None,
                 display_agent: None,
+                telemetry: Default::default(),
                 agent_status: AgentStatus::Unknown,
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
@@ -1447,6 +1479,7 @@ fn create_response_round_trips_with_root_pane() {
                 terminal_title: None,
                 terminal_title_stripped: None,
                 display_agent: None,
+                telemetry: Default::default(),
                 agent_status: AgentStatus::Unknown,
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),

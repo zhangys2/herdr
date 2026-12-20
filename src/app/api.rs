@@ -721,7 +721,9 @@ impl App {
         };
         let workspace_id = self.public_workspace_id(update.ws_idx);
 
-        if update.agent_name_changed {
+        if update.agent_name_changed
+            || update.previous_presentation.telemetry != update.presentation.telemetry
+        {
             self.emit_pane_updated(update.ws_idx, update.pane_id);
         }
 
@@ -743,7 +745,9 @@ impl App {
 
         if previous_agent_status != agent_status
             || update.blocked_summary_changed
-            || update.previous_presentation != update.presentation
+            || update.previous_presentation.title != update.presentation.title
+            || update.previous_presentation.display_agent != update.presentation.display_agent
+            || update.previous_presentation.state_labels != update.presentation.state_labels
         {
             let presentation = update.presentation.clone();
             self.emit_event(crate::api::schema::EventEnvelope {
@@ -2393,7 +2397,7 @@ mod tests {
             .expect("test terminal should exist");
         terminal.respawn_shell_on_exit = true;
         let now = Instant::now();
-        terminal.set_detected_agent_process_at(Agent::Pi, None, now);
+        terminal.set_detected_agent_process_at(Agent::Pi, None, Default::default(), now);
         terminal.set_detected_state_with_screen_signals_at(
             Some(Agent::Pi),
             AgentState::Working,

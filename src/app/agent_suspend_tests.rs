@@ -38,6 +38,7 @@ fn detect(app: &mut AppState, pane_id: PaneId, agent: Agent, at: Instant) {
         pane_id,
         agent,
         launch_session: None,
+        launch_telemetry: Default::default(),
         observed_at: at,
     });
 }

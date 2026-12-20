@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::pane::bindings as binding;
 use crate::cli::projection::{Field, Input};
 
-use super::agents::{AgentSessionInfo, BlockedSummary};
+use super::agents::{AgentSessionInfo, AgentTelemetry, BlockedSummary};
 use super::common::{AgentStatus, PaneAgentState, ReadFormat, ReadSource, SplitDirection};
 
 #[derive(
@@ -453,6 +453,13 @@ crate::cli::projection::cli_params! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub applies_to_source: Option<String> => Field::new(None).input(binding::optional_text("applies-to-source", "ID")),
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub approval_mode: Option<String> => Field::new(None).input(binding::optional_text("approval-mode", "MODE")),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub model: Option<String> => Field::new(None).input(binding::optional_text("model", "MODEL")),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 0, max = 100))]
+        pub context_pct: Option<u64> => Field::new(None).input(binding::number("context-pct", "PCT")),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         pub title: Option<String> => Field::new(None).input(binding::optional_text("title", "TEXT").configure(|arg| arg.conflicts_with("clear-title"))),
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub display_agent: Option<String> => Field::new(None).input(binding::optional_text("display-agent", "TEXT").configure(|arg| arg.conflicts_with("clear-display-agent"))),
@@ -515,6 +522,8 @@ pub struct PaneInfo {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(flatten)]
+    pub telemetry: AgentTelemetry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

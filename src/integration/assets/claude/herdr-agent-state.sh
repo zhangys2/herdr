@@ -3,7 +3,7 @@
 # managed by herdr; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # HERDR_INTEGRATION_ID=claude
-# HERDR_INTEGRATION_VERSION=11
+# HERDR_INTEGRATION_VERSION=12
 
 set -eu
 
@@ -85,16 +85,27 @@ if agent_session_id:
 else:
     raise SystemExit(0)
 
-try:
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(0.5)
-    client.connect(socket_path)
-    client.sendall((json.dumps(request) + "\n").encode())
+def send(request):
     try:
-        client.recv(4096)
-    except Exception:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(0.5)
+            client.connect(socket_path)
+            client.sendall((json.dumps(request) + "\n").encode())
+            client.recv(4096)
+    except OSError:
         pass
-    client.close()
-except Exception:
-    pass
+
+
+send(request)
+telemetry = {
+    key: hook_input[payload_key]
+    for key, payload_key in (("model", "model"), ("approval_mode", "permission_mode"))
+    if isinstance(hook_input.get(payload_key), str) and hook_input[payload_key].strip()
+}
+if telemetry:
+    send({
+        "id": request_id + ":metadata",
+        "method": "pane.report_metadata",
+        "params": {"pane_id": pane_id, "source": source, "agent": "claude", "seq": report_seq, **telemetry},
+    })
 PY

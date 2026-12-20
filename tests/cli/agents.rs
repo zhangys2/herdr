@@ -1983,6 +1983,74 @@ fn agent_restart_uses_saved_launch_argv_and_preserves_agent_metadata() {
         .find(|agent| agent["pane_id"] == pane_id)
         .expect("listed agent");
     assert_eq!(listed_agent["pinned"], true);
+    for agent in [&fetched["result"]["agent"], listed_agent] {
+        assert_eq!(agent["model"], "large");
+        assert_eq!(agent["approval_mode"], "auto-approve");
+        assert!(agent.get("context_pct").is_none());
+    }
+
+    let report = |seq, pct| {
+        send_request(
+            &socket_path,
+            &serde_json::json!({
+                "id": "telemetry", "method": "pane.report_metadata",
+                "params": {
+                    "pane_id": pane_id, "source": "custom:restart-pi", "agent": "pi",
+                    "seq": seq, "model": "live-model", "context_pct": pct
+                }
+            })
+            .to_string(),
+        )
+    };
+    assert_eq!(report(2, 100)["result"]["type"], "ok");
+    assert_eq!(report(1, 0)["result"]["type"], "ok");
+    assert_eq!(report(3, 101)["error"]["code"], "invalid_context_pct");
+    let hook_model = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+    assert_eq!(
+        hook_model["result"]["agent"]["approval_mode"],
+        "auto-approve"
+    );
+    assert_eq!(hook_model["result"]["agent"]["context_pct"], 100);
+    assert_eq!(hook_model["result"]["agent"]["model"], "live-model");
+
+    let reported = run_cli(
+        &socket_path,
+        &[
+            "pane",
+            "report-metadata",
+            &pane_id,
+            "--source",
+            "custom:restart-pi",
+            "--agent",
+            "pi",
+            "--seq",
+            "3",
+            "--approval-mode",
+            "confirm",
+            "--model",
+            "live-model",
+            "--context-pct",
+            "0",
+        ],
+    );
+    assert!(
+        reported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reported.stderr)
+    );
+    let fetched = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+    let listed = run_cli_json(&socket_path, &["agent", "list"]);
+    let listed_agent = listed["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["pane_id"] == pane_id)
+        .unwrap();
+    for agent in [&fetched["result"]["agent"], listed_agent] {
+        assert_eq!(agent["approval_mode"], "confirm");
+        assert_eq!(agent["model"], "live-model");
+        assert_eq!(agent["context_pct"], 0);
+    }
 
     let restarted = run_cli_json(
         &socket_path,
@@ -1997,6 +2065,11 @@ fn agent_restart_uses_saved_launch_argv_and_preserves_agent_metadata() {
     assert_eq!(restarted["result"]["agent"]["pane_id"], pane_id);
     assert_eq!(restarted["result"]["agent"]["pinned"], true);
     assert_eq!(restarted["result"]["agent"]["interactive_ready"], true);
+    let fetched = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+    let agent = &fetched["result"]["agent"];
+    assert_eq!(agent["model"], "large");
+    assert_eq!(agent["approval_mode"], "auto-approve");
+    assert!(agent.get("context_pct").is_none());
     wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
         fs::read_to_string(&invocations)
             .unwrap_or_default()
@@ -2076,7 +2149,7 @@ fn screen_detected_vibe_exposes_session_and_visible_blocker() {
          printf '\\033[2J\\033[HPermission for the bash tool\\r\\n❯ Allow once\\r\\n  Deny\\r\\nEnter select · Esc reject\\r\\n'\n\
          IFS= read -r _\n\
          printf '\\033[2J\\033[HUsage 5%% ctx\\r\\n> \\r\\n'\n\
-         while IFS= read -r _; do :; done\n",
+         IFS= read -r _\n",
     )
     .unwrap();
     fs::set_permissions(&fake_vibe, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2094,7 +2167,10 @@ fn screen_detected_vibe_exposes_session_and_visible_blocker() {
             "pane",
             "run",
             pane_id,
-            &format!("{} --resume=screen-session", sh_quote(&fake_vibe)),
+            &format!(
+                "{} --resume=screen-session --auto-approve --model=from-foreground",
+                sh_quote(&fake_vibe)
+            ),
         ],
     )
     .status
@@ -2117,7 +2193,10 @@ fn screen_detected_vibe_exposes_session_and_visible_blocker() {
     let blocked = pane();
     assert_eq!(blocked["agent_session"], expected_session);
     assert_eq!(blocked["blocked_summary"], expected_blocker);
+    assert!(blocked.get("context_pct").is_none());
     let agent = run_cli_json(&socket_path, &["agent", "get", pane_id]);
+    assert_eq!(agent["result"]["agent"]["model"], "from-foreground");
+    assert_eq!(agent["result"]["agent"]["approval_mode"], "auto-approve");
     assert_eq!(agent["result"]["agent"]["agent_session"], expected_session);
     assert_eq!(
         agent["result"]["agent"]["blocked_summary"],
@@ -2156,8 +2235,27 @@ fn screen_detected_vibe_exposes_session_and_visible_blocker() {
     let unblocked = pane();
     assert_eq!(unblocked["agent_session"], expected_session);
     assert!(unblocked.get("blocked_summary").is_none());
+    assert_eq!(unblocked["context_pct"], 5);
     let agent = run_cli_json(&socket_path, &["agent", "get", pane_id]);
     assert!(agent["result"]["agent"].get("blocked_summary").is_none());
+    assert_eq!(agent["result"]["agent"]["context_pct"], 5);
+
+    assert!(
+        run_cli(&socket_path, &["pane", "send-keys", pane_id, "Enter"])
+            .status
+            .success()
+    );
+    assert!(wait_until(
+        Duration::from_secs(5),
+        Duration::from_millis(75),
+        || {
+            let pane = pane();
+            pane.get("agent").is_none()
+                && pane.get("approval_mode").is_none()
+                && pane.get("model").is_none()
+                && pane.get("context_pct").is_none()
+        },
+    ));
 
     cleanup_spawned_herdr(herdr, base);
 }

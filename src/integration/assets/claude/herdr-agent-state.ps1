@@ -2,7 +2,7 @@
 # managed by herdr; reinstalling or updating the integration overwrites this file.
 # add custom hooks beside this file instead of editing it.
 # HERDR_INTEGRATION_ID=claude
-# HERDR_INTEGRATION_VERSION=11
+# HERDR_INTEGRATION_VERSION=12
 
 param([string]$Action = "")
 
@@ -51,5 +51,15 @@ try {
         $args += @("--session-start-source", "$($payload.source)")
     }
     & $herdr @args 2>$null | Out-Null
+    $telemetry = @()
+    if ($payload.model -is [string] -and -not [string]::IsNullOrWhiteSpace($payload.model)) {
+        $telemetry += @("--model=$($payload.model)")
+    }
+    if ($payload.permission_mode -is [string] -and -not [string]::IsNullOrWhiteSpace($payload.permission_mode)) {
+        $telemetry += @("--approval-mode=$($payload.permission_mode)")
+    }
+    if ($telemetry.Count -gt 0) {
+        & $herdr pane report-metadata $env:HERDR_PANE_ID --source "herdr:claude" --agent claude --seq "$seq" @telemetry 2>$null | Out-Null
+    }
 } catch {
 }

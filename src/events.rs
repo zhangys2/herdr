@@ -88,10 +88,15 @@ pub enum AppEvent {
         pane_id: PaneId,
         agent: Agent,
         launch_session: Option<crate::agent_resume::PersistedAgentSession>,
+        launch_telemetry: crate::api::schema::AgentTelemetry,
         observed_at: Instant,
     },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
+    VibeContextObserved {
+        pane_id: PaneId,
+        context_pct: Option<u8>,
+    },
     /// Fallback detector state changed in a pane.
     StateChanged {
         pane_id: PaneId,
@@ -141,12 +146,13 @@ pub enum AppEvent {
         pane_id: PaneId,
         observed_at: std::time::Instant,
     },
-    /// Display-only agent metadata was reported for a pane.
+    /// Presentation or structured agent telemetry was reported for a pane.
     HookMetadataReported {
         pane_id: PaneId,
         source: String,
         agent_label: Option<String>,
         applies_to_source: Option<String>,
+        telemetry: crate::api::schema::AgentTelemetry,
         title: Option<String>,
         display_agent: Option<String>,
         state_labels: std::collections::HashMap<String, String>,

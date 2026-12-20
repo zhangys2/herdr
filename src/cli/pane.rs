@@ -185,6 +185,9 @@ fn metadata(matches: &ArgMatches) -> Result<Method, ParseError> {
     }
     if params.title.is_none()
         && params.display_agent.is_none()
+        && params.approval_mode.is_none()
+        && params.model.is_none()
+        && params.context_pct.is_none()
         && params.state_labels.is_empty()
         && params.tokens.is_empty()
         && !params.clear_title

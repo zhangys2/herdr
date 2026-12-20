@@ -724,7 +724,15 @@ If no native session reference is stored, the field is omitted.
 
 `PaneInfo` and `AgentInfo` expose optional `terminal_title` and `terminal_title_stripped` fields. `terminal_title` is the latest OSC 0/2 title after safety normalization. `terminal_title_stripped` removes one recognized leading activity or spinner glyph and following whitespace. These server-owned values are ephemeral across a cold restart and are independent of the metadata `title` and semantic agent state.
 
-Use `pane.report_metadata` when a user hook wants to customize presentation without taking over lifecycle state from a Herdr integration.
+Pane and agent get/list responses can also include `model`, `approval_mode`, and
+`context_pct`. Unknown values are omitted. `context_pct` is an integer from 0
+through 100 measuring how much of the context window is in use. Hook-reported
+values take precedence over launch flags and screen detection. Launch-only
+values describe startup, not necessarily the agent's current settings. Claude's
+session hook reports the model and permission mode when supplied by Claude.
+Herdr can also read context usage from Vibe's `Usage N% ctx` footer at its idle prompt.
+
+Use `pane.report_metadata` when a user hook wants to report telemetry or customize presentation without taking over lifecycle state from a Herdr integration.
 
 ```json
 {
@@ -750,7 +758,11 @@ Use `pane.report_metadata` when a user hook wants to customize presentation with
 }
 ```
 
-Metadata reports are display-only. Valid metadata can override the pane title, displayed agent name, visible state labels, and arbitrary named tokens. `working`, `blocked`, `idle`, waits, notifications, and rollups still come from semantic state. Native session restore comes from stored official session references. `agent` is an optional guard for presentation fields against the authoritative agent label; `applies_to_source` similarly guards presentation fields against the active lifecycle authority source. These guards do not apply to token patches: token reporters own clearing and TTL refresh. Use `display_agent` to change the visible name. `state_labels` keys must be `idle`, `working`, `blocked`, `done`, or `unknown`.
+Metadata reports do not change lifecycle state. `working`, `blocked`, `idle`, waits, notifications, and rollups still come from semantic state. Native session restore comes from stored official session references. `agent` guards presentation fields against the authoritative agent label; `applies_to_source` similarly guards against the active lifecycle authority source. These guards do not apply to token patches. Use `display_agent` to change the visible name. `state_labels` keys must be `idle`, `working`, `blocked`, `done`, or `unknown`.
+
+To report telemetry, specify `agent` and any known `model`, `approval_mode`, or
+`context_pct` fields. These fields also respect `applies_to_source` and `ttl_ms`.
+Telemetry belongs to the running agent; it is not saved in session snapshots.
 
 Token maps are per-resource patches. A string sets a key, JSON `null` clears it, and omitted keys remain unchanged. The latest accepted update wins. Optional TTL applies independently to token keys updated by that report. Pane tokens are exposed by pane and agent get/list responses and can be rendered as `$name` in Agent sidebar rows. A report may mention at most 16 token keys, and a pane or workspace may retain at most 32 keys. Token names are 1–32 ASCII letters, digits, underscores, or hyphens.
 
