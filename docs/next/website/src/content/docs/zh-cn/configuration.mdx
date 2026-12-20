@@ -346,7 +346,7 @@ window_title = "{hostname}: {workspace}"
 
 `client.window_title.set` 会覆盖配置的标题，直到 `client.window_title.clear` 将其交还。
 
-智能体状态默认使用紧凑的彩色圆点。若要同时通过形状和颜色区分 blocked、working、done、idle 与 unknown 状态，请在设置中选择 **distinct symbols**，或配置：
+智能体状态默认使用紧凑的彩色圆点。若要同时通过形状和颜色区分 blocked、working、done、idle、unknown 与 exited 状态，请在设置中选择 **distinct symbols**，或配置：
 
 ```toml
 [ui]
@@ -378,7 +378,7 @@ rows = [
 Agent 行支持以下内置 token：
 
 - `state_icon` — 智能体语义状态的彩色图标。
-- `state_text` — `idle`、`working`、`blocked`、`done` 或 `unknown`；如果报告中包含显示标签，也会一并显示。
+- `state_text` — `idle`、`working`、`blocked`、`done`、`unknown` 或 `exited`；如果报告中包含显示标签，也会一并显示。
 - `machine` — 客户端连接多台机器时显示机器标签；只有一台本地机器时省略。
 - `workspace` — 工作区名称。
 - `tab` — 标签页名称（如有）。
@@ -556,7 +556,7 @@ startup_per_agent_delay_ms = 100
 
 为减少启动时的资源争用，自动恢复默认每隔 100 毫秒启动一个智能体。第一个满足条件的智能体会立即启动。设置 `startup_per_agent_delay_ms = 0` 可禁用间隔。手动启动和显式连接终端不受影响。修改后需重启 Herdr 服务器。
 
-只有通过官方集成获得有效原生会话引用的窗格才能恢复；其他窗格会作为普通 shell 恢复。有关受支持的智能体和持久化行为，请参阅[会话状态与恢复](/docs/session-state/)。
+原生对话恢复仍需要官方集成提供的有效原生会话引用,或智能体上报的恢复命令。Herdr 还会持久化每个窗格的 `launch_argv` 和 `pinned` 标志。当原生恢复不适用时,带有已保存 `launch_argv` 的窗格会用该命令重新启动,因此 `--auto-approve` 这类标志会在重启后保留。其他窗格会作为普通 shell 恢复。有关受支持的智能体和持久化行为，请参阅[会话状态与恢复](/docs/session-state/)。
 
 ## IME 光标跟踪
 

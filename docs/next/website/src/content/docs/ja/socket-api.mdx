@@ -35,8 +35,8 @@ herdr api schema --output herdr-api.schema.json
 
 - ワークスペースの作成、一覧、フォーカス、名前変更、クローズ
 - タブの作成、一覧、フォーカス、名前変更、クローズ
-- ペインの一覧、調査、分割、入れ替え、フォーカス、リサイズ、名前変更、読み取り、クローズ、入力送信
-- CLI ヘルパーを通じたエージェントの一覧、調査、読み取り、プロンプト、待機、名前変更、フォーカス、起動、アタッチ
+- ペインの一覧、調査、分割、入れ替え、フォーカス、リサイズ、名前変更、ピン留め、ピン解除、読み取り、クローズ、入力送信
+- CLI ヘルパーを通じたエージェントの一覧、調査、読み取り、プロンプト、待機、名前変更、フォーカス、起動、再起動、アタッチ
 - フックやプラグインからのカスタムエージェント状態の報告
 - イベントの購読と、出力や状態変化の待機
 - 組み込みインテグレーションのインストールとアンインストール
@@ -99,15 +99,17 @@ herdr pane read w1:p2 --source recent --lines 50
 | ワークスペース | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
 | タブ | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
-| ペイン | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
+| ペイン | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.pin`、`pane.unpin`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
 | ポップアップ | `popup.close` |
 | レイアウト | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
-| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.new`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start` |
+| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.new`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.restart` |
 | イベント | `events.subscribe`、`events.wait` |
 | インテグレーション | `integration.install`、`integration.uninstall` |
 | プラグイン | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
 
-`agent.wait` はサーバー所有でイベント駆動です。解決したペイン占有者に固定されるため、置換されたエージェントが待機を満たすことはありません。`agent.prompt` は `until` と `timeout_ms` を持つ省略可能な `wait` オブジェクトを受け付けます。これにより、プロンプト送信と待機開始を 1 つのリクエストで行い、別々の呼び出し間の競合を避けられます。解決したエージェントがすでに `blocked` の場合、`agent.prompt` は入力を送信せず、待機も開始せずに `agent_blocked` を返します。
+`agent.wait` はサーバー所有でイベント駆動です。解決したペイン占有者に固定されるため、置換されたエージェントが待機を満たすことはありません。`until` は `idle`、`working`、`blocked`、`done`、`unknown`、`exited` を受け付けます。`until` を省略すると、待機は `idle`、`done`、`blocked` に一致します。エージェントが終了し、`exited` が要求されていなければ、待機は `agent_not_running` を返します。`agent.prompt` は `until` と `timeout_ms` を持つ省略可能な `wait` オブジェクトを受け付けます。これにより、プロンプト送信と待機開始を 1 つのリクエストで行い、別々の呼び出し間の競合を避けられます。解決したエージェントがすでに `blocked` の場合、`agent.prompt` は入力を送信せず、待機も開始せずに `agent_blocked` を返します。
+
+対象ペインの報告された `cwd` が既存のディレクトリでない場合、`agent.start` は `agent_cwd_missing` を返します。`agent.restart` はペインのエージェントを停止し、保存済みの起動コマンドを再実行します。省略可能な `args` は保存済み引数を置き換えます。レスポンスの type は `agent_started` で、起動した `argv` を含みます。
 
 `workspace.move_block` は、順序付きの `workspace_ids` を `before_workspace_id` の前へアトミックに移動します。アンカーを省略するとブロックを末尾へ移動します。id は一意である必要があり、アンカーをブロックに含めることはできません。レスポンスにはサーバーが確定した順序付きワークスペース一覧が含まれます。
 
@@ -146,6 +148,10 @@ macOS では、`pane.send_input`（`pane run` が使用）と `agent.start` は�
 ```
 
 クライアントは `offset_from_bottom == 0` を最下部にいる状態として扱えます。
+
+`PaneInfo` と `AgentInfo` は `cwd_exists` を含みます。報告された `cwd` が現在ディレクトリとして存在するときに true です。また、デフォルトが `false` の永続化された真偽値 `pinned` も含みます。`pane.pin` と `pane.unpin` は `pinned` を設定し、更新後の `PaneInfo` を返します。ピン留めはレイアウトやプロセス状態を変えず、フラグはサーバー再起動後も残ります。
+
+エージェントが `blocked` のとき、ペインとエージェントの get/list 応答および `pane.agent_status_changed` は `blocked_summary` を含むことがあります。オブジェクトは `kind`（マッチした検出ルール ID、またはエージェント報告状態の `reported_blocker`）を必須とし、`prompt`、`choices`、`summary` を含められます。エージェントが blocked でなくなると、このフィールドは省略されます。
 
 ### ペイングラフィックス
 
@@ -339,7 +345,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 フィールドとして `{"token":"name"}` を使います。値には文字列、真偽値、符号なし整数、
 またはコンテキストオブジェクトを指定できます。コンテキスト値は
 `current_workspace_id` と `current_tab_id` で、対応する ID フィールドとの比較にだけ
-使えます。保存済みマシンに接続するクライアントでは、選択中サーバーのビューを統合エージェント一覧に適用します。現在のワークスペースとタブのコンテキストには選択中のマシンも含まれるため、別マシンの同じ ID は一致しません。一方、`status` が `blocked` かどうかなど独立したフィルター条件は、接続中のすべてのマシンに一致できます。有効な status は `idle`、`working`、`blocked`、`done`、`unknown` です。
+使えます。保存済みマシンに接続するクライアントでは、選択中サーバーのビューを統合エージェント一覧に適用します。現在のワークスペースとタブのコンテキストには選択中のマシンも含まれるため、別マシンの同じ ID は一致しません。一方、`status` が `blocked` かどうかなど独立したフィルター条件は、接続中のすべてのマシンに一致できます。有効な status は `idle`、`working`、`blocked`、`done`、`unknown`、`exited` です。
 `done` は idle かつ未確認の状態を表します。
 
 ソートフィールドは `workspace_order`、`tab_order`、`pane_order`、`attention`、
@@ -584,7 +590,9 @@ Herdr に保存されたネイティブセッション参照があるとき、`p
 
 `PaneInfo` と `AgentInfo` は、任意の `terminal_title` と `terminal_title_stripped` フィールドを公開します。`terminal_title` は、安全性のための正規化を行った最新の OSC 0/2 タイトルです。`terminal_title_stripped` は、先頭にある認識済みのアクティビティまたはスピナーのグリフ 1 つと、それに続く空白を除去します。これらはサーバーが所有する値で、コールドリスタートをまたいで保持されず、メタデータの `title` や意味的なエージェント状態から独立しています。
 
-ユーザーフックが Herdr インテグレーションからライフサイクル状態を奪わずに表示をカスタマイズしたいときは `pane.report_metadata` を使ってください。
+ペインとエージェントの get/list 応答は、`model`、`approval_mode`、`context_pct` も含むことがあります。不明な値は省略されます。`context_pct` は、コンテキストウィンドウの使用率を表す 0 から 100 までの整数です。フックが報告した値は、起動フラグや画面検出より優先されます。起動時だけの値は起動時点を表し、エージェントの現在の設定とは限りません。Claude のセッションフックは、Claude が値を渡したときに `SessionStart` でモデルと許可モードを報告します。その後の許可モード変更は、次の `SessionStart` までサンプリングされません。Herdr は、Vibe のアイドルプロンプトにある `Usage N% ctx` フッターからもコンテキスト使用率を読めます。
+
+ユーザーフックが Herdr インテグレーションからライフサイクル状態を奪わずにテレメトリを報告したり表示をカスタマイズしたりしたいときは `pane.report_metadata` を使ってください。
 
 ```json
 {
@@ -610,7 +618,9 @@ Herdr に保存されたネイティブセッション参照があるとき、`p
 }
 ```
 
-メタデータ報告は表示専用です。有効なメタデータは、ペインのタイトル、表示されるエージェント名、可視の状態ラベル、任意の名前付きトークンを上書きできます。`working`、`blocked`、`idle`、wait、通知、ロールアップは引き続き意味的な状態から得られます。エージェントネイティブのセッション復元は、保存された公式セッション参照から得られます。`agent` は表示フィールドを権威あるエージェントラベルに対して保護する任意のガードで、`applies_to_source` も表示フィールドをアクティブなライフサイクル権威ソースに対して保護します。これらのガードはトークンパッチには適用されません。トークンのクリアと TTL の更新は報告側が管理します。表示名を変えるには `display_agent` を使います。`state_labels` のキーは `idle`、`working`、`blocked`、`done`、`unknown` のいずれかでなければなりません。
+メタデータ報告はライフサイクル状態を変えません。`working`、`blocked`、`idle`、wait、通知、ロールアップは引き続き意味的な状態から得られます。エージェントネイティブのセッション復元は、保存された公式セッション参照から得られます。`agent` は表示フィールドを権威あるエージェントラベルに対して保護し、`applies_to_source` もアクティブなライフサイクル権威ソースに対して保護します。これらのガードはトークンパッチには適用されません。表示名を変えるには `display_agent` を使います。`state_labels` のキーは `idle`、`working`、`blocked`、`done`、`unknown` のいずれかでなければなりません。
+
+テレメトリを報告するには、`agent` と、既知の `model`、`approval_mode`、`context_pct` のいずれかを指定します。これらのフィールドも `applies_to_source` と `ttl_ms` を尊重します。`context_pct` は 0 から 100 の間でなければならず、それ以外の値は `invalid_context_pct` を返します。テレメトリは実行中のエージェントに属し、セッションスナップショットには保存されません。
 
 トークンマップはリソースごとのパッチです。文字列はキーを設定し、JSON の `null` はクリアし、省略したキーは変わりません。最後に受理された更新が優先されます。任意の TTL は、その報告で更新した各トークンキーに個別に適用されます。ペイントークンは pane と agent の get/list 応答で公開され、エージェントサイドバー行では `$name` として描画できます。1 回の報告で指定できるトークンキーは最大 16 個、ペインまたはワークスペースが保持できるキーは最大 32 個です。トークン名は 1〜32 文字の ASCII 英数字、アンダースコア、ハイフンに限られます。
 
@@ -686,9 +696,10 @@ herdr pane read w1:p1 --source detection
 ```bash
 herdr agent wait w1:p1 --until done
 herdr agent wait w1:p1 --until blocked
+herdr agent wait w1:p1 --until exited
 ```
 
-エージェントの wait は、任意のコマンドの完了ではなく意味的な状態を観測します。
+エージェントの wait は、任意のコマンドの完了ではなく意味的な状態を観測します。デフォルトの wait は `exited` を成功として扱いません。プロセス終了を待つには `--until exited` を指定し、エージェントが先に終了した場合は `agent_not_running` を処理してください。
 
 ## レスポンスの形式
 

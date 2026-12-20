@@ -66,6 +66,8 @@ Herdr 能识别这些智能体,并从它们在屏幕上绘制的内容读取状�
 
 对于自身支持 Herdr 的智能体,由智能体自己的上报决定状态。
 
+当智能体进程结束时,Herdr 会报告 `exited`,直到该窗格中启动新的智能体,或重新生成的 shell 清除先前的智能体身份。`agent wait` 只有在请求 `--until exited` 时才匹配 `exited`;否则,已退出的智能体会以 `agent_not_running` 结束等待。
+
 ## 虚拟机与沙箱包装器
 
 在 Linux 和 macOS 上,宿主可见的包装器可能会向 Herdr 隐藏真实的智能体进程。在包装器命令上设置 `HERDR_AGENT=<agent>`,告诉 Herdr 应使用哪个已有智能体的屏幕清单。例如,在 Linux 上运行 `HERDR_AGENT=claude fence -- claude`,或在 macOS 上运行 `HERDR_AGENT=claude nono run --profile claude-code -- claude`。这个提示的作用范围只限于该前台进程;仅在 VM 或容器内部设置时 Herdr 无法看到它,而且除非所有继承的前台进程都应被视为该智能体,否则不要全局 export。
@@ -75,6 +77,8 @@ Herdr 能识别这些智能体,并从它们在屏幕上绘制的内容读取状�
 ## blocked 状态
 
 对屏幕清单类智能体,blocked 检测刻意从严。只有当实时底部缓冲区快照匹配已知可见的审批、提问或权限 UI 时,Herdr 才标记 `blocked`。对已知智能体,如果没有任何清单规则匹配,Herdr 会回退到 `idle`,并在 explain 输出中把该回退标记为 `default_known_agent_idle_fallback`。
+
+socket API 会在处于 blocked 的窗格、智能体和窗格状态事件上包含 `blocked_summary`。该对象必须包含 `kind`,其值为匹配的检测规则 ID,或智能体上报状态时的 `reported_blocker`,并可以包含 `prompt`、`choices` 和 `summary`。智能体不再处于 blocked 后,该字段会被省略。如果缺少细节,请读取窗格;摘要并不授权选择某个响应。
 
 不常见的新智能体提示可能显示为 `idle` 而不是 `blocked`,直到 Herdr 学会那种屏幕形态。检测本身不会发送输入,但信任错误 idle 状态的自动化可能向审批对话框输入内容。遇到意外提示时,请先检查再继续发送输入;idle 状态不代表获准批准操作。
 

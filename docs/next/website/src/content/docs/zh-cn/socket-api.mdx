@@ -35,8 +35,8 @@ socket API 可以:
 
 - 创建、列出、聚焦、重命名和关闭工作区
 - 创建、列出、聚焦、重命名和关闭标签页
-- 列出、检查、分割、交换、聚焦、调整、重命名、读取、关闭窗格并向其发送输入
-- 通过 CLI 辅助命令列出、检查、读取、提示、等待、重命名、聚焦、启动和附加智能体
+- 列出、检查、分割、交换、聚焦、调整、重命名、固定、取消固定、读取、关闭窗格并向其发送输入
+- 通过 CLI 辅助命令列出、检查、读取、提示、等待、重命名、聚焦、启动、重启和附加智能体
 - 从钩子和插件上报自定义智能体状态
 - 订阅事件并等待输出或状态变化
 - 安装和卸载内置集成
@@ -99,15 +99,17 @@ herdr pane read w1:p2 --source recent --lines 50
 | 工作区 | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
 | 标签页 | `tab.create`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
-| 窗格 | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
+| 窗格 | `pane.split`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.pin`、`pane.unpin`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.close`、`pane.wait_for_output` |
 | 弹窗 | `popup.close` |
 | 布局 | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
-| 智能体 | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.new`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start` |
+| 智能体 | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.new`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.restart` |
 | 事件 | `events.subscribe`、`events.wait` |
 | 集成 | `integration.install`、`integration.uninstall` |
 | 插件 | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
 
-`agent.wait` 由服务器拥有并由事件驱动。它会固定到已解析的窗格占用者,因此替换后的智能体不能满足该等待。`agent.prompt` 接受可选的 `wait` 对象,其中包含 `until` 和 `timeout_ms`;这样可在一个请求中提交提示并开始等待,避免两个独立调用之间的竞态。如果解析出的智能体已经是 `blocked`,`agent.prompt` 不会发送输入或开始等待,而是返回 `agent_blocked`。
+`agent.wait` 由服务器拥有并由事件驱动。它会固定到已解析的窗格占用者,因此替换后的智能体不能满足该等待。`until` 接受 `idle`、`working`、`blocked`、`done`、`unknown` 和 `exited`。省略 `until` 时,等待匹配 `idle`、`done` 或 `blocked`。如果智能体退出且未请求 `exited`,等待会返回 `agent_not_running`。`agent.prompt` 接受可选的 `wait` 对象,其中包含 `until` 和 `timeout_ms`;这样可在一个请求中提交提示并开始等待,避免两个独立调用之间的竞态。如果解析出的智能体已经是 `blocked`,`agent.prompt` 不会发送输入或开始等待,而是返回 `agent_blocked`。
+
+当目标窗格报告的 `cwd` 不是现有目录时,`agent.start` 返回 `agent_cwd_missing`。`agent.restart` 会停止窗格中的智能体,并重新启动其保存的启动命令。可选的 `args` 会替换已保存的参数。响应类型是 `agent_started`,并包含启动时使用的 `argv`。
 
 `workspace.move_block` 会将有序的 `workspace_ids` 原子地移动到 `before_workspace_id` 之前;省略锚点则将该块移动到末尾。id 必须唯一,且锚点不能属于被移动的块。响应包含服务器确认的有序工作区列表。
 
@@ -146,6 +148,10 @@ CLI 的 `herdr api snapshot` 会把当前 `session.snapshot` 响应输出为 JSO
 ```
 
 客户端可以把 `offset_from_bottom == 0` 视为位于底部。
+
+`PaneInfo` 和 `AgentInfo` 包含 `cwd_exists`:报告的 `cwd` 当前作为目录存在时为 true。它们还包含持久化布尔值 `pinned`,默认值为 `false`。`pane.pin` 和 `pane.unpin` 设置 `pinned` 并返回更新后的 `PaneInfo`。固定窗格不会改变布局或进程状态,该标志会在服务器重启后保留。
+
+当智能体处于 `blocked` 时,窗格和智能体的 get/list 响应以及 `pane.agent_status_changed` 可以包含 `blocked_summary`。该对象必须包含 `kind`(匹配的检测规则 ID,或智能体上报状态时的 `reported_blocker`),并可以包含 `prompt`、`choices` 和 `summary`。智能体不再处于 blocked 后,该字段会被省略。
 
 ### 窗格图形
 
@@ -337,7 +343,7 @@ UI 上下文变化时,该投影会重新求值。它控制展开和折叠的侧�
 和 `state_change_seq`。要过滤插件上报的窗格元数据,使用 `{"token":"name"}`
 作为字段。值可以是字符串、布尔值、无符号整数或上下文对象。上下文值包括
 `current_workspace_id` 和 `current_tab_id`，并且只能与对应的 ID 字段比较。在保存机器客户端中，所选服务器的视图应用于合并后的智能体列表。当前工作区和标签页上下文也包含所选机器，因此其他机器上的相同 ID 不会匹配；而 `status` 为 `blocked` 等独立条件仍可匹配任意已连接机器上的智能体。
-有效 status 值为 `idle`、`working`、`blocked`、`done` 和 `unknown`;`done`
+有效 status 值为 `idle`、`working`、`blocked`、`done`、`unknown` 和 `exited`;`done`
 表示 idle 且尚未查看。
 
 排序字段包括 `workspace_order`、`tab_order`、`pane_order`、`attention`、
@@ -580,7 +586,9 @@ Herdr 存有原生会话引用时,`pane.get`、`pane.list`、`agent.get` 和 `ag
 
 `PaneInfo` 和 `AgentInfo` 暴露可选的 `terminal_title` 和 `terminal_title_stripped` 字段。`terminal_title` 是经过安全规范化的最新 OSC 0/2 标题。`terminal_title_stripped` 会移除开头一个已识别的活动或旋转指示符字形及其后的空白。这些值归服务器所有,冷重启后不会保留,并且独立于元数据 `title` 和语义智能体状态。
 
-当用户钩子想自定义展示、又不从 Herdr 集成接管生命周期状态时,使用 `pane.report_metadata`。
+窗格和智能体的 get/list 响应还可以包含 `model`、`approval_mode` 和 `context_pct`。未知值会被省略。`context_pct` 是 0 到 100 的整数,表示上下文窗口的占用比例。钩子上报的值优先于启动标志和屏幕检测。仅来自启动的值描述的是启动时状态,不一定是智能体当前设置。Claude 的会话钩子会在 Claude 提供这些值时,于 `SessionStart` 上报模型和权限模式;之后的权限模式变更要等到下一次 `SessionStart` 才会采样。Herdr 也可以从 Vibe 空闲提示处的 `Usage N% ctx` 页脚读取上下文占用。
+
+当用户钩子想上报遥测或自定义展示、又不从 Herdr 集成接管生命周期状态时,使用 `pane.report_metadata`。
 
 ```json
 {
@@ -606,7 +614,9 @@ Herdr 存有原生会话引用时,`pane.get`、`pane.list`、`agent.get` 和 `ag
 }
 ```
 
-元数据上报只影响展示。有效的元数据可以覆盖窗格标题、显示的智能体名称、可见的状态标签和任意命名令牌。`working`、`blocked`、`idle`、等待、通知和汇总仍来自语义状态。原生会话恢复来自存储的官方会话引用。`agent` 是展示字段针对权威智能体标签的可选守卫;`applies_to_source` 同样保护展示字段,使其只适用于活动生命周期权威来源。这些守卫不作用于令牌补丁;令牌上报方负责清除和刷新 TTL。用 `display_agent` 修改可见名称。`state_labels` 的键必须是 `idle`、`working`、`blocked`、`done` 或 `unknown`。
+元数据上报不会改变生命周期状态。`working`、`blocked`、`idle`、等待、通知和汇总仍来自语义状态。原生会话恢复来自存储的官方会话引用。`agent` 保护展示字段,使其针对权威智能体标签;`applies_to_source` 同样保护展示字段,使其只适用于活动生命周期权威来源。这些守卫不作用于令牌补丁。用 `display_agent` 修改可见名称。`state_labels` 的键必须是 `idle`、`working`、`blocked`、`done` 或 `unknown`。
+
+要上报遥测,请指定 `agent` 以及已知的 `model`、`approval_mode` 或 `context_pct` 字段。这些字段同样遵循 `applies_to_source` 和 `ttl_ms`。`context_pct` 必须在 0 到 100 之间;其他值返回 `invalid_context_pct`。遥测属于正在运行的智能体,不会保存在会话快照中。
 
 令牌映射是针对每个资源的补丁。字符串设置键,JSON `null` 清除键,未提及的键保持不变。最后接受的更新生效。可选 TTL 分别应用于该次上报更新的每个令牌键。窗格令牌会在 pane 和 agent 的 get/list 响应中公开,并可在智能体侧边栏行中写成 `$name`。单次上报最多可包含 16 个令牌键,每个窗格或工作区最多保留 32 个键。令牌名称必须由 1–32 个 ASCII 字母、数字、下划线或连字符组成。
 
@@ -680,9 +690,10 @@ herdr pane read w1:p1 --source detection
 ```bash
 herdr agent wait w1:p1 --until done
 herdr agent wait w1:p1 --until blocked
+herdr agent wait w1:p1 --until exited
 ```
 
-智能体等待观察的是语义状态,不是任意命令的完成。
+智能体等待观察的是语义状态,不是任意命令的完成。默认等待不会把 `exited` 当作成功;要等待进程退出请请求 `--until exited`,如果智能体先结束,请处理 `agent_not_running`。
 
 ## 响应结构
 
