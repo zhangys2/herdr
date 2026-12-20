@@ -231,7 +231,6 @@ impl TerminalState {
         agent: Agent,
         now: Instant,
     ) -> TerminalStateMutation {
-        self.agent_exited = false;
         let starts_acquisition = self.program_status.is_none()
             && !self.should_ignore_detected_state_under_full_lifecycle_hook(Some(agent), false)
             && !self.detected_state_observed_before_release_suppression(Some(agent), now);
@@ -2606,6 +2605,7 @@ impl TerminalState {
     }
 
     pub fn clear_agent_runtime_identity_after_respawn(&mut self) {
+        self.agent_exited = false;
         self.reset_program_status_at(Instant::now());
         self.reset_process_detection();
         self.hook_authority = None;
@@ -6705,12 +6705,23 @@ mod tests {
         });
         terminal.set_detected_state(Some(Agent::Codex), AgentState::Idle);
         terminal.set_detected_agent_process_at(Agent::Codex, Instant::now());
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Codex),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            Instant::now(),
+        );
+        assert!(terminal.agent_exited());
 
         terminal.record_agent_state_change(1);
         assert!(terminal.last_agent_state_change_at.is_some());
 
         terminal.clear_agent_runtime_identity_after_respawn();
 
+        assert!(!terminal.agent_exited());
         assert_eq!(terminal.state, AgentState::Unknown);
         assert_eq!(terminal.last_agent_state_change_at, None);
         assert!(terminal.detected_agent.is_none());
@@ -6802,6 +6813,63 @@ mod tests {
             .expect("custom agent release");
         assert!(release.agent_released);
         assert!(terminal.agent_exited());
+    }
+
+    #[test]
+    fn stale_pre_release_detection_does_not_clear_agent_exited() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+        terminal.set_hook_authority_with_session_ref(
+            "herdr:pi".into(),
+            "pi".into(),
+            AgentState::Working,
+            None,
+            crate::agent_resume::AgentSessionRef::id("pi-session"),
+            Some(1),
+        );
+        let exit_at = now + Duration::from_secs(1);
+        let exit = terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            exit_at,
+        );
+        assert!(exit.agent_released);
+        assert!(terminal.agent_exited());
+
+        terminal.set_detected_agent_process_at(Agent::Pi, now);
+        assert!(
+            terminal.agent_exited(),
+            "stale process detection must not clear exited"
+        );
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            exit_at,
+        );
+        assert!(
+            terminal.agent_exited(),
+            "stale screen detection must not clear exited"
+        );
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            exit_at + Duration::from_millis(1),
+        );
+        assert!(!terminal.agent_exited());
     }
 
     #[test]

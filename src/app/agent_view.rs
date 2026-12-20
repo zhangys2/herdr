@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use crate::agent_view_eval::{AgentViewContext as EvaluationContext, AgentViewEntry};
 use crate::api::schema::{
-    AgentViewBuiltinField, AgentViewContext, AgentViewField, AgentViewFilter, AgentViewSetParams,
-    AgentViewSortField, AgentViewValue,
+    AgentStatus, AgentViewBuiltinField, AgentViewContext, AgentViewField, AgentViewFilter,
+    AgentViewSetParams, AgentViewSortField, AgentViewValue,
 };
 use crate::ui::AgentPanelEntry;
 
@@ -73,9 +73,12 @@ pub(crate) fn apply_agent_view(app: &AppState, entries: &mut Vec<AgentPanelEntry
     ) {
         entries.sort_by_key(|entry| {
             (
-                std::cmp::Reverse(super::api_helpers::tab_attention_priority(
-                    entry.state,
-                    entry.seen,
+                std::cmp::Reverse(super::api_helpers::agent_status_priority(
+                    super::api_helpers::agent_status_with_exit(
+                        entry.state,
+                        entry.seen,
+                        entry.agent_exited,
+                    ),
                 )),
                 std::cmp::Reverse(entry.last_agent_state_change_seq),
             )
@@ -113,7 +116,11 @@ impl AgentViewEntry for AppAgentViewEntry<'_> {
     }
 
     fn status(&self) -> &'static str {
-        status_name(self.entry.state, self.entry.seen)
+        status_name(super::api_helpers::agent_status_with_exit(
+            self.entry.state,
+            self.entry.seen,
+            self.entry.agent_exited,
+        ))
     }
 
     fn workspace_id(&self) -> Option<Cow<'_, str>> {
@@ -168,9 +175,12 @@ impl AgentViewEntry for AppAgentViewEntry<'_> {
     }
 
     fn attention(&self) -> u64 {
-        u64::from(super::api_helpers::tab_attention_priority(
-            self.entry.state,
-            self.entry.seen,
+        u64::from(super::api_helpers::agent_status_priority(
+            super::api_helpers::agent_status_with_exit(
+                self.entry.state,
+                self.entry.seen,
+                self.entry.agent_exited,
+            ),
         ))
     }
 }
@@ -293,7 +303,7 @@ fn validate_field_value(field: &AgentViewField, value: &AgentViewValue) -> Resul
                 AgentViewField::Builtin(AgentViewBuiltinField::Status)
             ) && !matches!(
                 value.as_str(),
-                "idle" | "working" | "blocked" | "done" | "unknown"
+                "idle" | "working" | "blocked" | "done" | "unknown" | "exited"
             ) {
                 return Err(format!("unknown agent status `{value}`"));
             }
@@ -322,13 +332,14 @@ fn validate_token(token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn status_name(state: crate::detect::AgentState, seen: bool) -> &'static str {
-    match (state, seen) {
-        (crate::detect::AgentState::Idle, false) => "done",
-        (crate::detect::AgentState::Idle, true) => "idle",
-        (crate::detect::AgentState::Working, _) => "working",
-        (crate::detect::AgentState::Blocked, _) => "blocked",
-        (crate::detect::AgentState::Unknown, _) => "unknown",
+fn status_name(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Idle => "idle",
+        AgentStatus::Working => "working",
+        AgentStatus::Blocked => "blocked",
+        AgentStatus::Done => "done",
+        AgentStatus::Unknown => "unknown",
+        AgentStatus::Exited => "exited",
     }
 }
 
@@ -481,6 +492,65 @@ mod tests {
         let entries = projected_entries(&state);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].agent_kind_label.as_deref(), Some("custom-agent"));
+    }
+
+    #[test]
+    fn exited_status_filters_and_outranks_idle_in_priority_sort() {
+        let mut state = state_with_agents();
+        let first_pane = state.workspaces[0].tabs[0].root_pane;
+        let first_terminal = state.workspaces[0].tabs[0].panes[&first_pane]
+            .attached_terminal_id
+            .clone();
+        state.workspaces[0].tabs[0]
+            .panes
+            .get_mut(&first_pane)
+            .unwrap()
+            .seen = true;
+        let terminal = state.terminals.get_mut(&first_terminal).unwrap();
+        terminal.set_agent_name("reviewer".into());
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            std::time::Instant::now(),
+        );
+
+        let second_pane = state.workspaces[1].tabs[0].root_pane;
+        let second_terminal = state.workspaces[1].tabs[0].panes[&second_pane]
+            .attached_terminal_id
+            .clone();
+        state.workspaces[1].tabs[0]
+            .panes
+            .get_mut(&second_pane)
+            .unwrap()
+            .seen = true;
+        state.terminals.get_mut(&second_terminal).unwrap().state = AgentState::Idle;
+
+        let mut spec = AgentViewSetParams {
+            source: "example.views".to_string(),
+            label: None,
+            filter: Some(AgentViewFilter::Eq {
+                field: AgentViewField::Builtin(AgentViewBuiltinField::Status),
+                value: AgentViewValue::String("exited".to_string()),
+            }),
+            sort: Vec::new(),
+        };
+        validate_agent_view(&mut spec).unwrap();
+        state.agent_view_override = Some(spec);
+
+        let entries = projected_entries(&state);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].ws_idx, 0);
+
+        state.agent_view_override = None;
+        state.agent_panel_sort = crate::app::state::AgentPanelSort::Priority;
+        let entries = projected_entries(&state);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].ws_idx, 0);
+        assert_eq!(entries[1].ws_idx, 1);
     }
 
     #[test]

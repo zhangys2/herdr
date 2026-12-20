@@ -13,7 +13,7 @@ use crate::layout::{find_in_direction, NavDirection};
 use crate::terminal::{EffectiveStateChange, TerminalStateMutation};
 use crate::workspace::WorkspaceGitStatus;
 
-use super::api_helpers::pane_agent_status;
+use super::api_helpers::agent_status_with_exit;
 use super::state::{
     AgentNotificationDelivery, AppState, Mode, PaneFocusTarget, PendingAgentNotification,
     ToastKind, ToastNotification, ToastTarget,
@@ -309,16 +309,12 @@ impl AppState {
                 let agent_exited = terminal.agent_exited();
                 let change = mutation.effective_state_change?;
                 let seen = self.apply_pane_state_change(ws_idx, pane_id, &change, false)?;
-                let previous_agent_status = if previous_agent_exited {
-                    crate::api::schema::AgentStatus::Exited
-                } else {
-                    pane_agent_status(change.previous_state, previous_seen)
-                };
-                let agent_status = if agent_exited {
-                    crate::api::schema::AgentStatus::Exited
-                } else {
-                    pane_agent_status(change.state, seen)
-                };
+                let previous_agent_status = agent_status_with_exit(
+                    change.previous_state,
+                    previous_seen,
+                    previous_agent_exited,
+                );
+                let agent_status = agent_status_with_exit(change.state, seen, agent_exited);
                 let update = PaneStateUpdate {
                     pane_id,
                     ws_idx,
@@ -1810,16 +1806,9 @@ impl AppState {
             }
         }
         let seen = self.apply_pane_state_change(ws_idx, pane_id, &change, suppress_completion)?;
-        let previous_agent_status = if previous_agent_exited {
-            crate::api::schema::AgentStatus::Exited
-        } else {
-            pane_agent_status(change.previous_state, previous_seen)
-        };
-        let agent_status = if agent_exited {
-            crate::api::schema::AgentStatus::Exited
-        } else {
-            pane_agent_status(change.state, seen)
-        };
+        let previous_agent_status =
+            agent_status_with_exit(change.previous_state, previous_seen, previous_agent_exited);
+        let agent_status = agent_status_with_exit(change.state, seen, agent_exited);
         let update = PaneStateUpdate {
             pane_id,
             ws_idx,

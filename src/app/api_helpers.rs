@@ -10,8 +10,16 @@ pub(super) fn agent_status_priority(status: crate::api::schema::AgentStatus) -> 
     }
 }
 
-pub(super) fn tab_attention_priority(state: crate::detect::AgentState, seen: bool) -> u8 {
-    agent_status_priority(pane_agent_status(state, seen))
+pub(super) fn agent_status_with_exit(
+    state: crate::detect::AgentState,
+    seen: bool,
+    exited: bool,
+) -> crate::api::schema::AgentStatus {
+    if exited {
+        crate::api::schema::AgentStatus::Exited
+    } else {
+        pane_agent_status(state, seen)
+    }
 }
 
 fn parse_api_key(key: &str) -> Option<crossterm::event::KeyEvent> {
@@ -116,11 +124,7 @@ pub(super) fn terminal_agent_status(
     terminal: &crate::terminal::TerminalState,
     seen: bool,
 ) -> crate::api::schema::AgentStatus {
-    if terminal.agent_exited() {
-        crate::api::schema::AgentStatus::Exited
-    } else {
-        pane_agent_status(terminal.state, seen)
-    }
+    agent_status_with_exit(terminal.state, seen, terminal.agent_exited())
 }
 
 pub(super) fn aggregate_agent_status(

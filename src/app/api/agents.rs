@@ -1180,6 +1180,99 @@ mod tests {
     }
 
     #[test]
+    fn agent_cwd_metadata_and_start_handle_file_and_symlink_dir_cwds() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "herdr-agent-cwd-edge-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let file_cwd = base.join("regular-file");
+        std::fs::write(&file_cwd, "not a directory").unwrap();
+
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.cwd = file_cwd.clone();
+        terminal.set_agent_name("reviewer".into());
+
+        let pane = app.pane_metadata(0, pane_id).unwrap();
+        assert_eq!(pane.cwd.as_deref(), Some(file_cwd.to_str().unwrap()));
+        assert!(!pane.cwd_exists);
+        let agent = app.agent_info(0, pane_id).unwrap();
+        assert!(!agent.cwd_exists);
+
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .clear_agent_name();
+        let public_pane = app.public_pane_id(0, pane_id).unwrap();
+        let started_at = std::time::Instant::now();
+        let response = app.handle_agent_start(
+            "start-file".into(),
+            AgentStartParams {
+                name: "worker".into(),
+                kind: "pi".into(),
+                pane_id: public_pane.clone(),
+                args: Vec::new(),
+                timeout_ms: Some(8000),
+            },
+        );
+        assert!(started_at.elapsed() < Duration::from_secs(1));
+        let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(error.error.code, "agent_cwd_missing");
+        assert!(error.error.message.contains(file_cwd.to_str().unwrap()));
+
+        #[cfg(unix)]
+        {
+            let real_dir = base.join("real-dir");
+            std::fs::create_dir_all(&real_dir).unwrap();
+            let link_dir = base.join("link-dir");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+            let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+            terminal.cwd = link_dir.clone();
+            terminal.set_agent_name("reviewer".into());
+
+            let pane = app.pane_metadata(0, pane_id).unwrap();
+            assert_eq!(pane.cwd.as_deref(), Some(link_dir.to_str().unwrap()));
+            assert!(pane.cwd_exists);
+            let agent = app.agent_info(0, pane_id).unwrap();
+            assert!(agent.cwd_exists);
+
+            app.state
+                .terminals
+                .get_mut(&terminal_id)
+                .unwrap()
+                .clear_agent_name();
+            let response = app.handle_agent_start(
+                "start-link".into(),
+                AgentStartParams {
+                    name: "worker".into(),
+                    kind: "pi".into(),
+                    pane_id: public_pane,
+                    args: Vec::new(),
+                    timeout_ms: Some(8000),
+                },
+            );
+            let error: crate::api::schema::ErrorResponse = serde_json::from_str(&response).unwrap();
+            assert_eq!(
+                error.error.code, "agent_pane_unavailable",
+                "symlink cwd must pass the cwd check: {response}"
+            );
+        }
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn agent_focus_marks_already_focused_done_agent_seen() {
         let mut app = app_with_agent();
         app.state.outer_terminal_focus = Some(false);

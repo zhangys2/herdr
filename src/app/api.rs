@@ -2350,6 +2350,85 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pane_died_respawn_clears_exited_agent_status() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let workspace = crate::workspace::Workspace::test_new("restored-exited");
+        app.state.default_shell = test_support::exiting_test_command().into();
+        let pane_id = workspace.tabs[0].root_pane;
+        let terminal_id = workspace.terminal_id(pane_id).cloned().unwrap();
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .expect("test terminal should exist");
+        terminal.respawn_shell_on_exit = true;
+        let now = Instant::now();
+        terminal.set_detected_agent_process_at(Agent::Pi, now);
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Working,
+            false,
+            false,
+            false,
+            false,
+            now + Duration::from_millis(1),
+        );
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Pi),
+            AgentState::Idle,
+            false,
+            false,
+            false,
+            true,
+            now + Duration::from_millis(2),
+        );
+        assert!(terminal.agent_exited());
+
+        app.handle_internal_event(AppEvent::PaneDied {
+            pane_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+
+        assert!(
+            app.find_pane(pane_id).is_some(),
+            "respawnable exited agent pane should stay attached after shell respawn"
+        );
+        let terminal = app
+            .state
+            .terminals
+            .get(&terminal_id)
+            .expect("terminal should survive respawn");
+        assert!(!terminal.agent_exited());
+        let seen = app.state.workspaces[0]
+            .pane_state(pane_id)
+            .expect("pane should survive respawn")
+            .seen;
+        assert_ne!(
+            crate::app::api_helpers::terminal_agent_status(terminal, seen),
+            crate::api::schema::AgentStatus::Exited
+        );
+        assert_eq!(
+            app.pane_metadata(0, pane_id)
+                .expect("pane metadata should be available after respawn")
+                .agent_status,
+            crate::api::schema::AgentStatus::Unknown
+        );
+
+        for (_, runtime) in app.terminal_runtimes.drain() {
+            runtime.shutdown();
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_powershell_exit_after_agent_process_exit_respawns_shell() {
