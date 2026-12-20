@@ -246,7 +246,7 @@ impl App {
             terminal.clear_agent_name();
             return Err(AgentStartError::InputFailed(err.to_string()));
         }
-        terminal.launch_argv = Some(argv.clone());
+        terminal.set_launch_argv(argv.clone());
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
         }
@@ -616,6 +616,7 @@ impl App {
             terminal_id: pane.terminal_id,
             name: terminal.agent_name.clone(),
             agent: pane.agent,
+            telemetry: pane.telemetry,
             title: pane.title,
             terminal_title: pane.terminal_title,
             terminal_title_stripped: pane.terminal_title_stripped,

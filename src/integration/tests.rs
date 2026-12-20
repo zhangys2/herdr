@@ -1115,7 +1115,7 @@ fn install_claude_removes_deprecated_completion_hooks_and_preserves_user_hooks()
 }
 
 #[test]
-fn claude_v9_integration_status_is_outdated_until_reinstalled() {
+fn claude_v11_integration_status_is_outdated_until_reinstalled() {
     let _lock = integration_env_lock();
     let base = unique_base();
     let home = base.join("home");
@@ -1124,7 +1124,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
     let hook_path = claude_hooks_dir.join(CLAUDE_HOOK_INSTALL_NAME);
     fs::write(
         &hook_path,
-        "#!/bin/sh\n# HERDR_INTEGRATION_ID=claude\n# HERDR_INTEGRATION_VERSION=9\n",
+        "#!/bin/sh\n# HERDR_INTEGRATION_ID=claude\n# HERDR_INTEGRATION_VERSION=11\n",
     )
     .unwrap();
     std::env::set_var("HOME", &home);
@@ -1136,8 +1136,8 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
         .unwrap();
 
     assert_eq!(claude.path, hook_path);
-    assert_eq!(claude.installed_version, Some(9));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.installed_version, Some(11));
+    assert_eq!(claude.expected_version, CLAUDE_INTEGRATION_VERSION);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     install_claude().unwrap();
@@ -1146,7 +1146,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
         hook_path,
         CLAUDE_INTEGRATION_VERSION,
     );
-    assert_eq!(status.installed_version, Some(11));
+    assert_eq!(status.installed_version, Some(CLAUDE_INTEGRATION_VERSION));
     assert_eq!(status.state, IntegrationStatusKind::Current);
 
     std::env::remove_var("HOME");
@@ -1176,7 +1176,7 @@ fn claude_v2_integration_status_is_outdated() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(2));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, CLAUDE_INTEGRATION_VERSION);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -1238,6 +1238,52 @@ fn windows_hooks_decode_stdin_as_utf8() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_session_hook_reports_native_telemetry() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+
+    let base = unique_base_without_clearing_env();
+    fs::create_dir(&base).unwrap();
+    let hook_path = base.join("hook.sh");
+    fs::write(&hook_path, CLAUDE_HOOK_ASSET).unwrap();
+    let socket_path = base.join("api.sock");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut hook = Command::new("sh")
+        .arg(&hook_path)
+        .arg("session")
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1:p1")
+        .env("HERDR_SOCKET_PATH", &socket_path)
+        .env_remove("CURSOR_VERSION")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    hook.stdin.take().unwrap().write_all(
+        br#"{"hook_event_name":"SessionStart","session_id":"claude-session","model":"claude-test","permission_mode":"plan"}"#,
+    ).unwrap();
+    assert!(hook.wait().unwrap().success());
+    let request = || {
+        let (socket, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    assert_eq!(request()["method"], "pane.report_agent_session");
+    let telemetry = request();
+    assert_eq!(telemetry["method"], "pane.report_metadata");
+    assert_eq!(telemetry["params"]["pane_id"], "w1:p1");
+    assert_eq!(telemetry["params"]["agent"], "claude");
+    assert_eq!(telemetry["params"]["model"], "claude-test");
+    assert_eq!(telemetry["params"]["approval_mode"], "plan");
+    assert!(telemetry["params"].get("context_pct").is_none());
+
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn claude_windows_hook_reports_utf8_session_path() {
@@ -1256,7 +1302,7 @@ fn claude_windows_hook_reports_utf8_session_path() {
     let fake_herdr = base.join("herdr-capture.ps1");
     fs::write(
         &fake_herdr,
-        "$capture = $env:HERDR_TEST_CAPTURE\n[System.IO.File]::WriteAllText($capture, ($args -join \"`n\"), [System.Text.UTF8Encoding]::new($false))\n",
+        "$capture = $env:HERDR_TEST_CAPTURE\n[System.IO.File]::AppendAllText($capture, (($args -join \"`n\") + \"`n\"), [System.Text.UTF8Encoding]::new($false))\n",
     )
     .unwrap();
 
@@ -1264,7 +1310,7 @@ fn claude_windows_hook_reports_utf8_session_path() {
     // (CP949 on Korean Windows) it garbles the JSON and the hook exits silently.
     let transcript = "C:\\Users\\\u{d55c}\u{ae00}\\transcript.jsonl";
     let payload = format!(
-        r#"{{"hook_event_name":"SessionStart","session_id":"claude-session","transcript_path":{}}}"#,
+        r#"{{"hook_event_name":"SessionStart","session_id":"claude-session","transcript_path":{},"model":"claude-test","permission_mode":"plan"}}"#,
         serde_json::to_string(transcript).unwrap()
     );
 
@@ -1300,6 +1346,9 @@ fn claude_windows_hook_reports_utf8_session_path() {
     assert!(args.contains("--agent-session-id"), "captured: {args}");
     assert!(args.contains("claude-session"), "captured: {args}");
     assert!(args.contains(transcript), "captured: {args}");
+    assert!(args.contains("report-metadata"), "captured: {args}");
+    assert!(args.contains("--model=claude-test"), "captured: {args}");
+    assert!(args.contains("--approval-mode=plan"), "captured: {args}");
 
     if let Some(home) = previous_home {
         std::env::set_var("HOME", home);

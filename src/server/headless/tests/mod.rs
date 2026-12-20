@@ -2726,6 +2726,7 @@ async fn public_agent_focus_replaces_a_diverged_client_shell_projection() {
             pane_id: first_pane,
             agent: crate::detect::Agent::Claude,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: Instant::now(),
         })
         .unwrap();
@@ -6223,6 +6224,7 @@ fn headless_scheduled_tasks_expire_agent_metadata() {
             source: "user:pi-display".into(),
             agent_label: Some("pi".into()),
             applies_to_source: Some("custom:pi".into()),
+            telemetry: Default::default(),
             title: Some("short lived".into()),
             display_agent: None,
             state_labels: HashMap::new(),
@@ -8030,6 +8032,7 @@ fn api_resume_argv_is_ignored_when_its_session_report_is_refused() {
         pane_id,
         agent: crate::detect::Agent::Claude,
         launch_session: None,
+        launch_telemetry: Default::default(),
         observed_at: Instant::now(),
     });
     let report = |session: &str| {
@@ -8095,6 +8098,7 @@ fn completion_guard_api_startup_blocker_respects_suppression() {
         pane_id,
         agent: crate::detect::Agent::Pi,
         launch_session: None,
+        launch_telemetry: Default::default(),
         observed_at: Instant::now(),
     });
     let public_pane_id = server.app.public_pane_id(0, pane_id).unwrap();
@@ -8258,6 +8262,7 @@ fn startup_idle_does_not_forward_completion() {
             pane_id,
             agent: crate::detect::Agent::Pi,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: Instant::now(),
         })
     );

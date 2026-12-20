@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::api::schema::AgentTelemetry;
 use crate::detect::AgentState;
 
 use super::{TerminalState, TerminalStateMutation};
@@ -13,6 +14,7 @@ pub struct AgentMetadata {
     pub title: Option<String>,
     pub display_agent: Option<String>,
     pub state_labels: HashMap<String, String>,
+    pub telemetry: AgentTelemetry,
     pub reported_at: Instant,
     title_reported_at: Option<Instant>,
     display_agent_reported_at: Option<Instant>,
@@ -29,6 +31,7 @@ pub struct AgentMetadataReport {
     pub title: Option<String>,
     pub display_agent: Option<String>,
     pub state_labels: HashMap<String, String>,
+    pub telemetry: AgentTelemetry,
     pub clear_title: bool,
     pub clear_display_agent: bool,
     pub clear_state_labels: bool,
@@ -41,6 +44,7 @@ pub struct EffectivePresentation {
     pub title: Option<String>,
     pub display_agent: Option<String>,
     pub state_labels: HashMap<String, String>,
+    pub telemetry: AgentTelemetry,
 }
 
 impl EffectivePresentation {
@@ -49,6 +53,7 @@ impl EffectivePresentation {
             title: None,
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: AgentTelemetry::default(),
         }
     }
 }
@@ -178,7 +183,8 @@ impl TerminalState {
         let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
         let has_set_fields = report.title.is_some()
             || report.display_agent.is_some()
-            || !report.state_labels.is_empty();
+            || !report.state_labels.is_empty()
+            || !report.telemetry.is_empty();
 
         let report_source = report.source.clone();
         let report_has_ttl = report.ttl.is_some();
@@ -194,6 +200,7 @@ impl TerminalState {
                     title: None,
                     display_agent: None,
                     state_labels: HashMap::new(),
+                    telemetry: AgentTelemetry::default(),
                     reported_at: now,
                     title_reported_at: None,
                     display_agent_reported_at: None,
@@ -227,6 +234,9 @@ impl TerminalState {
                 metadata.display_agent = Some(display_agent);
                 metadata.display_agent_reported_at = Some(now);
             }
+            if !report.telemetry.is_empty() {
+                metadata.telemetry = report.telemetry;
+            }
             for (state, label) in report.state_labels {
                 metadata.state_labels.insert(state.clone(), label);
                 metadata.state_label_reported_at.insert(state, now);
@@ -253,6 +263,7 @@ impl TerminalState {
                     title: report.title,
                     display_agent: report.display_agent,
                     state_labels: report.state_labels,
+                    telemetry: report.telemetry,
                     reported_at: now,
                     title_reported_at,
                     display_agent_reported_at,
@@ -293,13 +304,11 @@ impl TerminalState {
         })
     }
     pub fn effective_title(&self) -> Option<String> {
-        self.effective_presentation_for_state_at(self.state, Instant::now())
-            .title
+        self.newest_metadata_title(Instant::now(), true)
     }
 
     pub fn effective_display_agent(&self) -> Option<String> {
-        self.effective_presentation_for_state_at(self.state, Instant::now())
-            .display_agent
+        self.newest_metadata_display_agent(Instant::now(), true)
     }
 
     pub fn effective_presentation(&self) -> EffectivePresentation {
@@ -402,7 +411,46 @@ impl TerminalState {
         presentation.title = self.newest_metadata_title(now, enforce_ttl);
         presentation.display_agent = self.newest_metadata_display_agent(now, enforce_ttl);
         presentation.state_labels = self.effective_metadata_state_labels(now, enforce_ttl);
+        presentation.telemetry = self.effective_telemetry(now, enforce_ttl);
         presentation
+    }
+
+    pub(super) fn effective_telemetry(&self, now: Instant, enforce_ttl: bool) -> AgentTelemetry {
+        let agent = self.effective_known_agent();
+        let launch = self
+            .launch_telemetry
+            .as_ref()
+            .and_then(|(owner, telemetry)| {
+                (!self.agent_exited()
+                    && (agent.or_else(|| self.managed_agent_kind()) == Some(*owner)))
+                .then_some(telemetry)
+            });
+        let reported = || {
+            self.valid_agent_metadata(now, enforce_ttl)
+                .filter(|metadata| !metadata.telemetry.is_empty())
+        };
+        let approval_mode = reported()
+            .filter(|metadata| metadata.telemetry.approval_mode.is_some())
+            .max_by_key(|metadata| (metadata.reported_at, metadata.source.as_str()))
+            .and_then(|metadata| metadata.telemetry.approval_mode.as_ref())
+            .or_else(|| launch.and_then(|telemetry| telemetry.approval_mode.as_ref()));
+        let model = reported()
+            .filter(|metadata| metadata.telemetry.model.is_some())
+            .max_by_key(|metadata| (metadata.reported_at, metadata.source.as_str()))
+            .and_then(|metadata| metadata.telemetry.model.as_ref())
+            .or_else(|| launch.and_then(|telemetry| telemetry.model.as_ref()));
+        let context_pct = reported()
+            .filter(|metadata| metadata.telemetry.context_pct.is_some())
+            .max_by_key(|metadata| (metadata.reported_at, metadata.source.as_str()))
+            .and_then(|metadata| metadata.telemetry.context_pct)
+            .or(self
+                .screen_context_pct
+                .filter(|_| agent == Some(crate::detect::Agent::Vibe)));
+        AgentTelemetry {
+            approval_mode: approval_mode.cloned(),
+            model: model.cloned(),
+            context_pct,
+        }
     }
 
     fn valid_agent_metadata(
@@ -462,6 +510,7 @@ impl TerminalState {
         if metadata.title.is_none()
             && metadata.display_agent.is_none()
             && metadata.state_labels.is_empty()
+            && metadata.telemetry.is_empty()
         {
             return false;
         }
@@ -474,7 +523,8 @@ impl TerminalState {
     fn agent_metadata_is_visible_ignoring_ttl(&self, metadata: &AgentMetadata) -> bool {
         (metadata.title.is_some()
             || metadata.display_agent.is_some()
-            || !metadata.state_labels.is_empty())
+            || !metadata.state_labels.is_empty()
+            || !metadata.telemetry.is_empty())
             && self.agent_metadata_matches_guards(metadata)
     }
 
@@ -530,6 +580,86 @@ mod tests {
     }
 
     #[test]
+    fn telemetry_does_not_follow_agent_exit_release_or_respawn() {
+        for end in ["exit", "release", "respawn"] {
+            let mut terminal = test_terminal().with_launch_argv(
+                ["vibe", "--auto-approve", "--model=launch-model"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            );
+            terminal.set_detected_state(Some(Agent::Vibe), AgentState::Idle);
+            terminal.observe_vibe_context_pct(Some(5));
+            assert_eq!(
+                terminal.effective_presentation().telemetry.context_pct,
+                Some(5)
+            );
+            terminal.set_agent_metadata(AgentMetadataReport {
+                source: "custom:telemetry".into(),
+                agent_label: Some("vibe".into()),
+                applies_to_source: None,
+                title: None,
+                display_agent: None,
+                state_labels: HashMap::new(),
+                telemetry: AgentTelemetry {
+                    model: Some("live-model".into()),
+                    approval_mode: Some("confirm".into()),
+                    context_pct: Some(93),
+                },
+                clear_title: false,
+                clear_display_agent: false,
+                clear_state_labels: false,
+                ttl: None,
+                seq: None,
+            });
+            assert_eq!(
+                terminal.effective_presentation().telemetry,
+                AgentTelemetry {
+                    model: Some("live-model".into()),
+                    approval_mode: Some("confirm".into()),
+                    context_pct: Some(93),
+                }
+            );
+
+            match end {
+                "exit" => {
+                    terminal.set_detected_state_with_screen_signals_at(
+                        Some(Agent::Vibe),
+                        AgentState::Idle,
+                        false,
+                        None,
+                        false,
+                        true,
+                        Instant::now(),
+                    );
+                    assert!(terminal.agent_exited());
+                }
+                "release" => {
+                    terminal
+                        .release_agent_with_mutation("custom:telemetry", "vibe", None)
+                        .unwrap();
+                    assert_eq!(terminal.effective_known_agent(), Some(Agent::Vibe));
+                }
+                "respawn" => terminal.clear_agent_runtime_identity_after_respawn(),
+                _ => unreachable!(),
+            }
+            assert!(
+                terminal.effective_presentation().telemetry.is_empty(),
+                "{end}"
+            );
+            terminal.set_detected_agent_process_at(
+                Agent::Vibe,
+                None,
+                AgentTelemetry::default(),
+                Instant::now(),
+            );
+            assert!(
+                terminal.effective_presentation().telemetry.is_empty(),
+                "new process after {end}"
+            );
+        }
+    }
+
+    #[test]
     fn presentation_sequences_remain_unbounded_while_token_sequences_are_bounded() {
         let mut terminal = test_terminal();
         for index in 0..=crate::metadata_tokens::MAX_SEQUENCE_SOURCES {
@@ -566,6 +696,7 @@ mod tests {
             title: Some("Pi task".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -629,6 +760,7 @@ mod tests {
             title: Some("Refactor auth".into()),
             display_agent: Some("Claude: auth".into()),
             state_labels: HashMap::from([("working".into(), "deep in the mines".into())]),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -660,6 +792,7 @@ mod tests {
             title: Some("Prompt title".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -693,6 +826,7 @@ mod tests {
                 title: Some(title.into()),
                 display_agent: None,
                 state_labels: HashMap::new(),
+                telemetry: Default::default(),
                 clear_title: false,
                 clear_display_agent: false,
                 clear_state_labels: false,
@@ -721,6 +855,7 @@ mod tests {
             title: Some("Prompt title".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -734,6 +869,7 @@ mod tests {
             title: None,
             display_agent: Some("Claude activity".into()),
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -766,6 +902,7 @@ mod tests {
             title: None,
             display_agent: Some("First display".into()),
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -779,6 +916,7 @@ mod tests {
             title: Some("Fresh title".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: true,
             clear_state_labels: false,
@@ -808,6 +946,7 @@ mod tests {
             title: Some("Old title".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -823,6 +962,7 @@ mod tests {
             title: Some("Fresh title".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -858,6 +998,7 @@ mod tests {
             title: Some("Prompt title".into()),
             display_agent: Some("Old display".into()),
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -875,6 +1016,7 @@ mod tests {
             title: None,
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: true,
             clear_state_labels: false,
@@ -914,6 +1056,7 @@ mod tests {
             title: Some("Activity".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -954,6 +1097,7 @@ mod tests {
             title: Some("Stale".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -1002,6 +1146,7 @@ mod tests {
             title: Some("First".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -1016,6 +1161,7 @@ mod tests {
             title: None,
             display_agent: Some("Second".into()),
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -1059,6 +1205,7 @@ mod tests {
             title: Some("Instant".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -1099,6 +1246,7 @@ mod tests {
             title: Some("Instant".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -1143,6 +1291,7 @@ mod tests {
             title: Some("Expired title".into()),
             display_agent: None,
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,
@@ -1158,6 +1307,7 @@ mod tests {
             title: None,
             display_agent: Some("Fresh display".into()),
             state_labels: HashMap::new(),
+            telemetry: Default::default(),
             clear_title: false,
             clear_display_agent: false,
             clear_state_labels: false,

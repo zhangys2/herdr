@@ -231,6 +231,7 @@ fn reply_to_probe(request: ApiRequestMessage) {
                 title: None,
                 terminal_title: None,
                 terminal_title_stripped: None,
+                telemetry: Default::default(),
                 display_agent: None,
                 agent_status: AgentStatus::Working,
                 state_labels: Default::default(),

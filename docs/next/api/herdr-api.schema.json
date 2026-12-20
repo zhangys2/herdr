@@ -819,6 +819,12 @@
             "agent_status": {
               "$ref": "#/schemas/event/$defs/AgentStatus"
             },
+            "approval_mode": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "blocked_summary": {
               "anyOf": [
                 {
@@ -827,6 +833,16 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "context_pct": {
+              "description": "Percentage of the context window in use.",
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
               ]
             },
             "cwd": {
@@ -856,6 +872,12 @@
               ]
             },
             "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
               "type": [
                 "string",
                 "null"
@@ -3124,6 +3146,12 @@
                 "null"
               ]
             },
+            "approval_mode": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "clear_display_agent": {
               "default": false,
               "type": "boolean"
@@ -3136,7 +3164,22 @@
               "default": false,
               "type": "boolean"
             },
+            "context_pct": {
+              "format": "uint64",
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "display_agent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
               "type": [
                 "string",
                 "null"
@@ -6779,6 +6822,12 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "approval_mode": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "blocked_summary": {
               "anyOf": [
                 {
@@ -6801,6 +6850,16 @@
             "completion_seq": {
               "description": "The current idle transition completed work, independently of who has viewed it.",
               "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "context_pct": {
+              "description": "Percentage of the context window in use.",
+              "format": "uint8",
+              "maximum": 100,
               "minimum": 0,
               "type": [
                 "integer",
@@ -6847,6 +6906,12 @@
             },
             "launch_pending": {
               "type": "boolean"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "name": {
               "type": [
@@ -8182,6 +8247,12 @@
             "agent_status": {
               "$ref": "#/schemas/success_response/$defs/AgentStatus"
             },
+            "approval_mode": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "blocked_summary": {
               "anyOf": [
                 {
@@ -8190,6 +8261,16 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "context_pct": {
+              "description": "Percentage of the context window in use.",
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
               ]
             },
             "cwd": {
@@ -8219,6 +8300,12 @@
               ]
             },
             "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "model": {
               "type": [
                 "string",
                 "null"

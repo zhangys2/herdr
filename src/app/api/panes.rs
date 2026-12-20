@@ -1752,6 +1752,35 @@ impl App {
             Ok(source) => source,
             Err(message) => return encode_error(id, "invalid_metadata_source", message),
         };
+        let context_pct = match params.context_pct {
+            Some(pct @ 0..=100) => Some(pct as u8),
+            None => None,
+            Some(_) => {
+                return encode_error(
+                    id,
+                    "invalid_context_pct",
+                    "context_pct must be between 0 and 100",
+                );
+            }
+        };
+        let telemetry_text = |value: Option<String>| {
+            value
+                .as_deref()
+                .and_then(crate::detect::telemetry::telemetry_text)
+                .map(str::to_owned)
+        };
+        let telemetry = crate::api::schema::AgentTelemetry {
+            approval_mode: telemetry_text(params.approval_mode),
+            model: telemetry_text(params.model),
+            context_pct,
+        };
+        if !telemetry.is_empty() && agent_label.is_none() {
+            return encode_error(
+                id,
+                "invalid_metadata_request",
+                "agent is required when reporting agent telemetry",
+            );
+        }
         let raw_title_set = params.title.is_some();
         let raw_display_agent_set = params.display_agent.is_some();
         let raw_state_labels_set = !params.state_labels.is_empty();
@@ -1799,6 +1828,7 @@ impl App {
         if title.is_none()
             && display_agent.is_none()
             && state_labels.is_empty()
+            && telemetry.is_empty()
             && tokens.is_none()
             && !params.clear_title
             && !params.clear_display_agent
@@ -1812,6 +1842,7 @@ impl App {
         }
         let presentation_requested = title.is_some()
             || display_agent.is_some()
+            || !telemetry.is_empty()
             || !state_labels.is_empty()
             || params.clear_title
             || params.clear_display_agent
@@ -1887,6 +1918,7 @@ impl App {
                 source,
                 agent_label,
                 applies_to_source,
+                telemetry,
                 title,
                 display_agent,
                 state_labels,
@@ -2444,6 +2476,9 @@ mod tests {
             source: "user:metadata.test-1".into(),
             agent: None,
             applies_to_source: None,
+            approval_mode: None,
+            model: None,
+            context_pct: None,
             title: Some("activity".into()),
             display_agent: None,
             state_labels: std::collections::HashMap::new(),

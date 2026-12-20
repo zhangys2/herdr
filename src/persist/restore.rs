@@ -450,7 +450,9 @@ fn unavailable_restored_terminal(
     terminal.restore_error = Some(reason);
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
-        terminal.launch_argv = pane.launch_argv.clone();
+        if let Some(argv) = pane.launch_argv.clone() {
+            terminal.set_launch_argv(argv);
+        }
         terminal.pinned = pane.pinned;
         if let Some(session) = restored_terminal_agent_session(pane.agent_session.as_ref(), false) {
             terminal.set_persisted_agent_session(session);
@@ -2030,6 +2032,7 @@ mod tests {
             terminal.set_detected_agent_process_at(
                 crate::detect::Agent::Pi,
                 None,
+                Default::default(),
                 std::time::Instant::now(),
             );
             terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {

@@ -706,6 +706,7 @@ mod tests {
             pane_id,
             agent: Agent::Pi,
             launch_session: None,
+            launch_telemetry: Default::default(),
             observed_at: observed_at + std::time::Duration::from_secs(1),
         });
 

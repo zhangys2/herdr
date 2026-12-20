@@ -1162,6 +1162,7 @@ mod tests {
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            telemetry: Default::default(),
             display_agent: None,
             agent_status,
             state_labels: HashMap::new(),

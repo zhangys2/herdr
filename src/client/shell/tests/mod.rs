@@ -191,6 +191,7 @@ fn pane_scroll_result(
             title: None,
             terminal_title: None,
             terminal_title_stripped: None,
+            telemetry: Default::default(),
             display_agent: None,
             agent_status: crate::api::schema::AgentStatus::Unknown,
             state_labels: HashMap::new(),
