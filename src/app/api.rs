@@ -220,15 +220,24 @@ impl App {
             }
         }
 
+        let ev = match ev {
+            AppEvent::PaneRuntimeDied {
+                pane_id,
+                runtime_id,
+                exit_reason,
+            } => {
+                if self.pending_restart_runtime_exits.remove(&runtime_id) {
+                    return Vec::new();
+                }
+                AppEvent::PaneDied {
+                    pane_id,
+                    exit_reason,
+                }
+            }
+            other => other,
+        };
         let mut worktree_restore_updates = Vec::new();
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
-            if let Some(remaining) = self.pending_restart_runtime_exits.get_mut(pane_id) {
-                *remaining -= 1;
-                if *remaining == 0 {
-                    self.pending_restart_runtime_exits.remove(pane_id);
-                }
-                return Vec::new();
-            }
             if self
                 .state
                 .popup_pane
@@ -2084,6 +2093,42 @@ mod tests {
         assert_eq!(overlay_tab.layout.focused(), previous_focus);
         assert!(overlay_tab.zoomed);
         assert!(app.overlay_panes.is_empty());
+    }
+
+    #[test]
+    fn restarted_runtime_exit_is_not_swallowed_by_old_runtime_teardown() {
+        let event_hub = crate::api::EventHub::default();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            event_hub.clone(),
+        );
+        let mut workspace = crate::workspace::Workspace::test_new("restart-exit");
+        let pane_id = workspace.test_split(ratatui::layout::Direction::Horizontal);
+        app.state.workspaces = vec![workspace];
+        app.state.ensure_test_terminals();
+
+        let old_runtime_id = crate::terminal::TerminalId::alloc();
+        let new_runtime_id = crate::terminal::TerminalId::alloc();
+        app.pending_restart_runtime_exits.insert(old_runtime_id);
+
+        app.handle_internal_event(AppEvent::PaneRuntimeDied {
+            pane_id,
+            runtime_id: new_runtime_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        });
+
+        assert!(
+            event_hub
+                .events_after(0)
+                .iter()
+                .any(|(_, event)| event.event == crate::api::schema::EventKind::PaneExited),
+            "the new runtime exit must be processed while the old runtime exit remains pending"
+        );
+        assert_eq!(app.pending_restart_runtime_exits.len(), 1);
     }
 
     #[test]

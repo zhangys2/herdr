@@ -471,6 +471,8 @@ crate::cli::projection::cli_params! {
         #[serde(default)]
         pub clear_title: bool => Field::new(false).input(binding::boolean("clear-title", true)),
         #[serde(default)]
+        pub clear_telemetry: bool => Field::new(false).input(binding::boolean("clear-telemetry", true)),
+        #[serde(default)]
         pub clear_display_agent: bool => Field::new(false).input(binding::boolean("clear-display-agent", true)),
         #[serde(default)]
         pub clear_state_labels: bool => Field::new(false).input(binding::boolean("clear-state-labels", true)),

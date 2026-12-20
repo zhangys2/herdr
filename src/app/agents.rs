@@ -389,10 +389,8 @@ impl App {
                 AgentRestartError::InputFailed(format!("failed to launch agent: {err}"))
             })?;
             if let Some(old) = self.terminal_runtimes.remove(&terminal_id) {
-                *self
-                    .pending_restart_runtime_exits
-                    .entry(pane_id)
-                    .or_insert(0) += 1;
+                self.pending_restart_runtime_exits
+                    .insert(old.runtime_id().clone());
                 old.shutdown();
             }
             self.terminal_runtimes

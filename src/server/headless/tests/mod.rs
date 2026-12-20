@@ -6229,6 +6229,7 @@ fn headless_scheduled_tasks_expire_agent_metadata() {
             display_agent: None,
             state_labels: HashMap::new(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             seq: None,

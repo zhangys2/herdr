@@ -81,6 +81,13 @@ pub enum AppEvent {
         pane_id: PaneId,
         exit_reason: crate::platform::ChildExitReason,
     },
+    /// A runtime-specific child exit; identity prevents stale teardown exits from
+    /// being confused with the currently attached runtime for the same pane.
+    PaneRuntimeDied {
+        pane_id: PaneId,
+        runtime_id: crate::terminal::TerminalId,
+        exit_reason: crate::platform::ChildExitReason,
+    },
     /// A worktree-removal runtime could not be restored normally.
     WorktreeRuntimeRestoreFailed { pane_id: PaneId, operation_id: u64 },
     /// Process detection identified an agent before its screen state was confirmed.
@@ -157,6 +164,7 @@ pub enum AppEvent {
         display_agent: Option<String>,
         state_labels: std::collections::HashMap<String, String>,
         clear_title: bool,
+        clear_telemetry: bool,
         clear_display_agent: bool,
         clear_state_labels: bool,
         seq: Option<u64>,

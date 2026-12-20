@@ -3160,6 +3160,10 @@
               "default": false,
               "type": "boolean"
             },
+            "clear_telemetry": {
+              "default": false,
+              "type": "boolean"
+            },
             "clear_title": {
               "default": false,
               "type": "boolean"
