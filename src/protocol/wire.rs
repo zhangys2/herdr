@@ -2787,6 +2787,59 @@ mod tests {
     }
 
     #[test]
+    fn generation_one_client_shell_fields_are_serde_compatible() {
+        let pane = ClientShellPane {
+            pane_id: "pane".into(),
+            workspace_id: "workspace".into(),
+            tab_id: "tab".into(),
+            label: None,
+            cwd: Some("/workspace".into()),
+            cwd_exists: false,
+            foreground_cwd: None,
+            focused: true,
+            right_click_passthrough: false,
+        };
+        let mut old_pane = serde_json::to_value(&pane).unwrap();
+        old_pane.as_object_mut().unwrap().remove("cwd_exists");
+        assert!(
+            !serde_json::from_value::<ClientShellPane>(old_pane)
+                .unwrap()
+                .cwd_exists
+        );
+
+        let mut future_pane = serde_json::to_value(&pane).unwrap();
+        future_pane["future_field"] = serde_json::json!(true);
+        assert_eq!(
+            serde_json::from_value::<ClientShellPane>(future_pane).unwrap(),
+            pane
+        );
+
+        let status: ClientShellTab = serde_json::from_value(serde_json::json!({
+            "tab_id": "tab",
+            "workspace_id": "workspace",
+            "number": 1,
+            "label": "tab",
+            "custom_label": false,
+            "zoomed": false,
+            "focused": true,
+            "agent_status": "future_status",
+            "future_field": 1
+        }))
+        .unwrap();
+        assert_eq!(
+            status.agent_status,
+            crate::api::schema::AgentStatus::Unknown
+        );
+        let mut known = serde_json::to_value(&status).unwrap();
+        known["agent_status"] = serde_json::json!("working");
+        let decoded: ClientShellTab = serde_json::from_value(known).unwrap();
+        assert_eq!(
+            decoded.agent_status,
+            crate::api::schema::AgentStatus::Working
+        );
+    }
+
+    #[test]
     fn client_shell_snapshot_roundtrip() {
         let msg = ServerMessage::ClientShellSnapshot(Box::new(ClientShellSnapshot {
             boot_id: "boot-1".into(),

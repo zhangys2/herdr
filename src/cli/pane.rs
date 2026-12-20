@@ -424,10 +424,16 @@ mod tests {
             ),
             (
                 "report-metadata",
-                vec!["pane", "--source", " hook ", "--clear-title"],
+                vec![
+                    "pane",
+                    "--source",
+                    " hook ",
+                    "--clear-title",
+                    "--clear-telemetry",
+                ],
                 "cli:request",
                 "pane.report_metadata",
-                json!({"pane_id": "pane", "source": "hook", "clear_title": true, "clear_display_agent": false, "clear_state_labels": false}),
+                json!({"pane_id": "pane", "source": "hook", "clear_title": true, "clear_telemetry": true, "clear_display_agent": false, "clear_state_labels": false}),
             ),
         ];
         assert_eq!(cases.len(), bindings::LEAVES.len());

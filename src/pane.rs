@@ -1624,6 +1624,7 @@ async fn run_terminal_compression_task(
 /// compression step may finish before releasing its terminal reference.
 pub struct PaneRuntime {
     pane_id: PaneId,
+    runtime_id: crate::terminal::TerminalId,
     terminal: Arc<PaneTerminal>,
     io: PaneRuntimeIo,
     current_size: Cell<(u16, u16, u32, u32)>,
@@ -2362,6 +2363,10 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
+    pub fn runtime_id(&self) -> &crate::terminal::TerminalId {
+        &self.runtime_id
+    }
+
     pub fn shutdown(mut self) {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();
@@ -2701,6 +2706,7 @@ impl PaneRuntime {
         let content_seq = Arc::new(AtomicU64::new(0));
         let content_write_lock = Arc::new(Mutex::new(()));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
+        let runtime_id = crate::terminal::TerminalId::alloc();
 
         let io = {
             let terminal = terminal.clone();
@@ -2764,13 +2770,15 @@ impl PaneRuntime {
                 }
             });
             let exit_events = events.clone();
+            let exit_runtime_id = runtime_id.clone();
             let cwd_process_exited = cwd_process_exited.clone();
             let on_reader_exit = Box::new(move || {
                 cwd_process_exited.store(true, Ordering::Release);
                 // Imported handoff panes have no child wait handle, so their exit cause is
                 // unknowable. Checkpoint conservatively; normal autosave settles clean exits.
-                let _ = rt.block_on(exit_events.send(AppEvent::PaneDied {
+                let _ = rt.block_on(exit_events.send(AppEvent::PaneRuntimeDied {
                     pane_id,
+                    runtime_id: exit_runtime_id,
                     exit_reason: crate::platform::ChildExitReason::Handoff,
                 }));
                 debug!(pane = pane_id.raw(), "handoff PTY actor exiting");
@@ -2804,6 +2812,7 @@ impl PaneRuntime {
 
         Ok(Self {
             pane_id,
+            runtime_id,
             terminal,
             io,
             current_size: Cell::new((rows, cols, cell_width_px, cell_height_px)),
@@ -2874,6 +2883,8 @@ impl PaneRuntime {
         let child_pid = Arc::new(AtomicU32::new(0));
         let reported_cwd = Arc::new(Mutex::new(None));
         let child_wait_completed = Arc::new(AtomicBool::new(false));
+        let runtime_id = crate::terminal::TerminalId::alloc();
+        let exit_runtime_id = runtime_id.clone();
         let content_seq = Arc::new(AtomicU64::new(0));
         let detection_content_seq = Arc::new(AtomicU64::new(0));
         let detection_authority = Arc::new(AtomicU8::new(DetectionAuthority::Process as u8));
@@ -2902,8 +2913,9 @@ impl PaneRuntime {
                 };
                 child_wait_completed.store(true, Ordering::Release);
                 if let Err(e) = events
-                    .send(AppEvent::PaneDied {
+                    .send(AppEvent::PaneRuntimeDied {
                         pane_id,
+                        runtime_id: exit_runtime_id,
                         exit_reason,
                     })
                     .await
@@ -3447,6 +3459,7 @@ impl PaneRuntime {
 
         Ok(Self {
             pane_id,
+            runtime_id,
             terminal,
             io,
             current_size: Cell::new((rows, cols, 0, 0)),
@@ -4245,6 +4258,7 @@ impl PaneRuntime {
         (
             Self {
                 pane_id,
+                runtime_id: crate::terminal::TerminalId::alloc(),
                 terminal,
                 io: PaneRuntimeIo::TestChannel {
                     sender: tx,
@@ -5600,6 +5614,7 @@ mod tests {
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
             pane_id,
+            runtime_id: crate::terminal::TerminalId::alloc(),
             terminal,
             io: PaneRuntimeIo::TestChannel {
                 sender: tx,
@@ -5640,6 +5655,7 @@ mod tests {
             cwd_process_exited: Arc::new(AtomicBool::new(false)),
             persistence_cwd: Mutex::new(None),
             pane_id,
+            runtime_id: crate::terminal::TerminalId::alloc(),
             terminal,
             io: PaneRuntimeIo::TestChannel {
                 sender: tx,

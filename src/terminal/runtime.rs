@@ -17,6 +17,10 @@ use crate::layout::PaneId;
 pub struct TerminalRuntime(crate::pane::PaneRuntime);
 
 impl TerminalRuntime {
+    pub(crate) fn runtime_id(&self) -> &super::TerminalId {
+        self.0.runtime_id()
+    }
+
     pub fn shutdown(self) {
         self.0.shutdown();
     }

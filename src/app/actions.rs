@@ -1410,6 +1410,7 @@ impl AppState {
                 self.handle_pane_died(pane_id);
                 Vec::new()
             }
+            AppEvent::PaneRuntimeDied { .. } => Vec::new(),
             AppEvent::WorktreeRuntimeRestoreFailed { .. } => Vec::new(),
             AppEvent::UpdateReady {
                 version,
@@ -1624,6 +1625,7 @@ impl AppState {
                 display_agent,
                 state_labels,
                 clear_title,
+                clear_telemetry,
                 clear_display_agent,
                 clear_state_labels,
                 seq,
@@ -1639,6 +1641,7 @@ impl AppState {
                         display_agent,
                         state_labels,
                         clear_title,
+                        clear_telemetry,
                         clear_display_agent,
                         clear_state_labels,
                         ttl,

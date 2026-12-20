@@ -5492,6 +5492,100 @@ fn terminal_attach_client_exits_when_worktree_remove_succeeds() {
 }
 
 #[test]
+fn runtime_exit_is_forwarded_and_suppressed_restart_exit_is_ignored() {
+    fn setup_server() -> (
+        HeadlessServer,
+        crate::layout::PaneId,
+        crate::terminal::TerminalId,
+        std::sync::mpsc::Receiver<Vec<u8>>,
+    ) {
+        let event_hub = api::EventHub::default();
+        let mut server = test_headless_server_with_event_hub(event_hub);
+        let workspace = crate::workspace::Workspace::test_new("runtime-exit");
+        let pane_id = workspace.tabs[0].root_pane;
+        let terminal_id = workspace.terminal_id(pane_id).unwrap().clone();
+        server.app.state.workspaces = vec![workspace];
+        server.app.state.ensure_test_terminals();
+        server
+            .app
+            .state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_state(
+                Some(crate::detect::Agent::Codex),
+                crate::detect::AgentState::Working,
+            );
+
+        let (writer, control_rx, _render_rx) = test_client_writer();
+        assert!(!server.handle_server_event(ServerEvent::ClientConnected {
+            client_id: 7,
+            cols: 80,
+            rows: 24,
+            cell_width_px: 0,
+            cell_height_px: 0,
+            pixel_mouse: false,
+            writer,
+        }));
+        assert!(
+            server.handle_server_event(ServerEvent::ClientAttachTerminal {
+                client_id: 7,
+                terminal_id: terminal_id.to_string(),
+                takeover: false,
+            })
+        );
+        (server, pane_id, terminal_id, control_rx)
+    }
+
+    let (mut server, pane_id, terminal_id, control_rx) = setup_server();
+    assert!(
+        server.handle_internal_event_with_forwarding(AppEvent::PaneRuntimeDied {
+            pane_id,
+            runtime_id: crate::terminal::TerminalId::alloc(),
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        })
+    );
+    assert!(!server.clients.contains_key(&7));
+    assert_eq!(
+        read_server_shutdown_reason(control_rx.recv().expect("shutdown message")),
+        Some(format!("terminal {terminal_id} exited"))
+    );
+    assert!(server
+        .app
+        .event_hub
+        .events_after(0)
+        .iter()
+        .any(|(_, event)| {
+            event.event == crate::api::schema::EventKind::PaneAgentStatusChanged
+        }));
+
+    let (mut server, pane_id, _, control_rx) = setup_server();
+    let old_runtime_id = crate::terminal::TerminalId::alloc();
+    server
+        .app
+        .pending_restart_runtime_exits
+        .insert(old_runtime_id.clone());
+    assert!(
+        server.handle_internal_event_with_forwarding(AppEvent::PaneRuntimeDied {
+            pane_id,
+            runtime_id: old_runtime_id,
+            exit_reason: crate::platform::ChildExitReason::Exited,
+        })
+    );
+    assert!(server.clients.contains_key(&7));
+    assert!(server.app.find_pane(pane_id).is_some());
+    assert!(control_rx.try_recv().is_err());
+    assert!(!server
+        .app
+        .event_hub
+        .events_after(0)
+        .iter()
+        .any(|(_, event)| {
+            event.event == crate::api::schema::EventKind::PaneAgentStatusChanged
+        }));
+}
+
+#[test]
 fn expected_worktree_runtime_exit_does_not_release_agent() {
     let mut server = test_headless_server();
     let workspace = crate::workspace::Workspace::test_new("worktree");
@@ -6229,6 +6323,7 @@ fn headless_scheduled_tasks_expire_agent_metadata() {
             display_agent: None,
             state_labels: HashMap::new(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             seq: None,

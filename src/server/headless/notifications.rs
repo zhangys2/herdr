@@ -656,6 +656,7 @@ impl HeadlessServer {
                 true
             }
             AppEvent::PaneDied { pane_id, .. }
+            | AppEvent::PaneRuntimeDied { pane_id, .. }
             | AppEvent::WorktreeRuntimeRestoreFailed { pane_id, .. } => {
                 let focus_before = self.shell_focus_targets();
                 let focused_tabs_before = self.focused_shell_tabs();
@@ -667,7 +668,15 @@ impl HeadlessServer {
                             .map(|pane| pane.attached_terminal_id.to_string())
                     })
                 });
-                if matches!(&ev, AppEvent::PaneDied { .. })
+                let is_suppressed_restart_exit = matches!(
+                    &ev,
+                    AppEvent::PaneRuntimeDied { runtime_id, .. }
+                        if self.app.pending_restart_runtime_exits.contains(runtime_id)
+                );
+                if matches!(
+                    &ev,
+                    AppEvent::PaneDied { .. } | AppEvent::PaneRuntimeDied { .. }
+                ) && !is_suppressed_restart_exit
                     && !self
                         .app
                         .pending_worktree_remove_runtime_exits

@@ -33,6 +33,7 @@ pub struct AgentMetadataReport {
     pub state_labels: HashMap<String, String>,
     pub telemetry: AgentTelemetry,
     pub clear_title: bool,
+    pub clear_telemetry: bool,
     pub clear_display_agent: bool,
     pub clear_state_labels: bool,
     pub ttl: Option<Duration>,
@@ -189,7 +190,11 @@ impl TerminalState {
         let report_source = report.source.clone();
         let report_has_ttl = report.ttl.is_some();
 
-        if report.clear_title || report.clear_display_agent || report.clear_state_labels {
+        if report.clear_title
+            || report.clear_telemetry
+            || report.clear_display_agent
+            || report.clear_state_labels
+        {
             let metadata = self
                 .agent_metadata
                 .entry(report.source.clone())
@@ -211,6 +216,9 @@ impl TerminalState {
             if report.clear_title {
                 metadata.title = None;
                 metadata.title_reported_at = None;
+            }
+            if report.clear_telemetry {
+                metadata.telemetry = AgentTelemetry::default();
             }
             if report.clear_display_agent {
                 metadata.display_agent = None;
@@ -580,6 +588,49 @@ mod tests {
     }
 
     #[test]
+    fn metadata_report_can_clear_telemetry_without_clearing_other_fields() {
+        let mut terminal = test_terminal();
+        terminal.set_agent_metadata(AgentMetadataReport {
+            source: "custom:telemetry".into(),
+            agent_label: None,
+            applies_to_source: None,
+            title: Some("still shown".into()),
+            display_agent: None,
+            state_labels: HashMap::new(),
+            telemetry: AgentTelemetry {
+                model: Some("opus".into()),
+                approval_mode: Some("confirm".into()),
+                context_pct: Some(72),
+            },
+            clear_title: false,
+            clear_telemetry: false,
+            clear_display_agent: false,
+            clear_state_labels: false,
+            ttl: None,
+            seq: None,
+        });
+        terminal.set_agent_metadata(AgentMetadataReport {
+            source: "custom:telemetry".into(),
+            agent_label: None,
+            applies_to_source: None,
+            title: None,
+            display_agent: None,
+            state_labels: HashMap::new(),
+            telemetry: AgentTelemetry::default(),
+            clear_title: false,
+            clear_telemetry: true,
+            clear_display_agent: false,
+            clear_state_labels: false,
+            ttl: None,
+            seq: None,
+        });
+
+        let presentation = terminal.effective_presentation();
+        assert_eq!(presentation.title.as_deref(), Some("still shown"));
+        assert!(presentation.telemetry.is_empty());
+    }
+
+    #[test]
     fn telemetry_does_not_follow_agent_exit_release_or_respawn() {
         for end in ["exit", "release", "respawn"] {
             let mut terminal = test_terminal().with_launch_argv(
@@ -606,6 +657,7 @@ mod tests {
                     context_pct: Some(93),
                 },
                 clear_title: false,
+                clear_telemetry: false,
                 clear_display_agent: false,
                 clear_state_labels: false,
                 ttl: None,
@@ -698,6 +750,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl,
@@ -762,6 +815,7 @@ mod tests {
             state_labels: HashMap::from([("working".into(), "deep in the mines".into())]),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,
@@ -794,6 +848,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,
@@ -828,6 +883,7 @@ mod tests {
                 state_labels: HashMap::new(),
                 telemetry: Default::default(),
                 clear_title: false,
+                clear_telemetry: false,
                 clear_display_agent: false,
                 clear_state_labels: false,
                 ttl: None,
@@ -857,6 +913,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,
@@ -871,6 +928,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,
@@ -904,6 +962,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,
@@ -918,6 +977,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: true,
             clear_state_labels: false,
             ttl: None,
@@ -948,6 +1008,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::from_millis(1)),
@@ -964,6 +1025,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,
@@ -1000,6 +1062,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             // Expiry is forced with the captured deadline below; keep the
@@ -1018,6 +1081,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: true,
             clear_state_labels: false,
             ttl: None,
@@ -1058,6 +1122,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::from_millis(1)),
@@ -1099,6 +1164,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::from_millis(1)),
@@ -1148,6 +1214,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::from_millis(1)),
@@ -1163,6 +1230,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::from_millis(2)),
@@ -1207,6 +1275,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::ZERO),
@@ -1248,6 +1317,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::ZERO),
@@ -1293,6 +1363,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: Some(Duration::ZERO),
@@ -1309,6 +1380,7 @@ mod tests {
             state_labels: HashMap::new(),
             telemetry: Default::default(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             ttl: None,

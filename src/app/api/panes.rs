@@ -1816,6 +1816,7 @@ impl App {
             }
         };
         if raw_title_set && params.clear_title
+            || (!telemetry.is_empty() && params.clear_telemetry)
             || raw_display_agent_set && params.clear_display_agent
             || raw_state_labels_set && params.clear_state_labels
         {
@@ -1831,6 +1832,7 @@ impl App {
             && telemetry.is_empty()
             && tokens.is_none()
             && !params.clear_title
+            && !params.clear_telemetry
             && !params.clear_display_agent
             && !params.clear_state_labels
         {
@@ -1845,6 +1847,7 @@ impl App {
             || !telemetry.is_empty()
             || !state_labels.is_empty()
             || params.clear_title
+            || params.clear_telemetry
             || params.clear_display_agent
             || params.clear_state_labels;
         let Some(terminal_id) = self
@@ -1923,6 +1926,7 @@ impl App {
                 display_agent,
                 state_labels,
                 clear_title: params.clear_title,
+                clear_telemetry: params.clear_telemetry,
                 clear_display_agent: params.clear_display_agent,
                 clear_state_labels: params.clear_state_labels,
                 seq: None,
@@ -2484,6 +2488,7 @@ mod tests {
             state_labels: std::collections::HashMap::new(),
             tokens: std::collections::HashMap::new(),
             clear_title: false,
+            clear_telemetry: false,
             clear_display_agent: false,
             clear_state_labels: false,
             seq: None,
@@ -4459,6 +4464,51 @@ mod tests {
         assert_eq!(focus.source_pane_id, root_public.clone());
         assert_eq!(focus.focused_pane_id, Some(root_public));
         assert_eq!(app.state.workspaces[0].focused_pane_id(), Some(root));
+    }
+
+    #[test]
+    fn pane_report_metadata_clears_telemetry_through_api() {
+        let (mut app, pane_id) = app_with_test_workspace();
+        let (_, internal_pane_id) = app.parse_pane_id(&pane_id).unwrap();
+        let terminal_id = app.state.workspaces[0]
+            .pane_state(internal_pane_id)
+            .unwrap()
+            .attached_terminal_id
+            .clone();
+
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_state(Some(Agent::Codex), crate::detect::AgentState::Working);
+        let mut params = metadata_params(pane_id.clone());
+        params.agent = Some("codex".into());
+        params.title = None;
+        params.approval_mode = Some("confirm".into());
+        params.model = Some("opus".into());
+        params.context_pct = Some(72);
+        let response = app.handle_pane_report_metadata("set".into(), params);
+        let _: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            app.state.terminals[&terminal_id]
+                .effective_presentation()
+                .telemetry,
+            crate::api::schema::AgentTelemetry {
+                approval_mode: Some("confirm".into()),
+                model: Some("opus".into()),
+                context_pct: Some(72),
+            }
+        );
+
+        let mut clear = metadata_params(pane_id);
+        clear.title = None;
+        clear.clear_telemetry = true;
+        let response = app.handle_pane_report_metadata("clear".into(), clear);
+        let _: SuccessResponse = serde_json::from_str(&response).unwrap();
+        assert!(app.state.terminals[&terminal_id]
+            .effective_presentation()
+            .telemetry
+            .is_empty());
     }
 
     #[test]
