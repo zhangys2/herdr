@@ -1410,10 +1410,7 @@ impl AppState {
                 self.handle_pane_died(pane_id);
                 Vec::new()
             }
-            AppEvent::PaneRuntimeDied { pane_id, .. } => {
-                self.handle_pane_died(pane_id);
-                Vec::new()
-            }
+            AppEvent::PaneRuntimeDied { .. } => Vec::new(),
             AppEvent::WorktreeRuntimeRestoreFailed { .. } => Vec::new(),
             AppEvent::UpdateReady {
                 version,

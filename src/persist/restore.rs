@@ -585,10 +585,12 @@ fn restore_tab(
                 }
             });
         let restored_agent_resume = saved_agent_resume
-            .filter(|_| !startup.duplicate_agent_session)
+            .filter(|_| !agent_restore_disabled && !startup.duplicate_agent_session)
             .map(reported_resume_from_snapshot);
-        let restored_agent_session =
-            restored_terminal_agent_session(saved_agent_session, startup.duplicate_agent_session);
+        let restored_agent_session = restored_terminal_agent_session(
+            saved_agent_session.filter(|_| !agent_restore_disabled),
+            startup.duplicate_agent_session,
+        );
         let initial_restore_agent = startup
             .restore_plan
             .as_ref()
@@ -1653,7 +1655,7 @@ mod tests {
             0,
             test_restore_shell(),
             crate::config::ShellModeConfig::NonLogin,
-            false,
+            true,
             events,
             Arc::new(Notify::new()),
             Arc::new(RenderSignal::new()),
@@ -1665,9 +1667,9 @@ mod tests {
             .expect("restored terminal should exist");
         assert!(
             !terminal.respawn_shell_on_exit,
-            "agent sessions should not use native restore lifecycle when resume_agents_on_restore is disabled"
+            "an agent session without a resume plan should not respawn a command"
         );
-        assert_eq!(terminal.agent_name, None);
+        assert_eq!(terminal.agent_name.as_deref(), Some("reviewer"));
         assert_eq!(terminal.manual_label.as_deref(), Some("reviewer"));
         let session = terminal
             .persisted_agent_session
@@ -2378,12 +2380,23 @@ mod tests {
             label: Some("agent".into()),
             agent_name: Some("worker".into()),
             managed_agent_kind: Some("vibe".into()),
-            agent_session: None,
-            agent_resume: None,
+            agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
+                source: "herdr:vibe".into(),
+                agent: "vibe".into(),
+                kind: crate::agent_resume::AgentSessionRefKind::Id,
+                value: "stale-session".into(),
+            }),
+            agent_resume: Some(super::super::snapshot::PaneAgentResumeSnapshot {
+                source: "custom:vibe".into(),
+                agent: "vibe".into(),
+                argv: vec!["vibe".into(), "--resume".into(), "stale-session".into()],
+            }),
             launch_argv: Some(vec!["__herdr_missing_agent_command__".into()]),
             pinned: false,
         });
         assert!(terminal.launch_argv.is_none());
+        assert!(terminal.persisted_agent_session.is_none());
+        assert!(terminal.reported_resume().is_none());
         assert_eq!(runtimes.len(), 1, "a plain shell should be restored");
         for (_, runtime) in runtimes {
             runtime.shutdown();

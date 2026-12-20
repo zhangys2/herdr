@@ -99,15 +99,18 @@ mod tests {
                 Arc::new(RenderSignal::new()),
             )
             .unwrap();
+            let runtime_id = runtime.runtime_id().clone();
             runtime.shutdown();
             tokio::time::timeout(Duration::from_secs(1), async {
                 while let Some(event) = event_rx.recv().await {
-                    if let AppEvent::PaneDied {
+                    if let AppEvent::PaneRuntimeDied {
                         pane_id,
+                        runtime_id: event_runtime_id,
                         exit_reason,
                     } = event
                     {
                         return pane_id == PaneId::from_raw(42)
+                            && event_runtime_id == runtime_id
                             && !matches!(
                                 exit_reason,
                                 crate::platform::ChildExitReason::WaitFailed
