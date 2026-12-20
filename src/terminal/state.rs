@@ -160,6 +160,7 @@ pub struct TerminalState {
     pub last_agent_completion_seq: Option<u64>,
     pub revision: u64,
     pub launch_argv: Option<Vec<String>>,
+    pub pinned: bool,
     pub respawn_shell_on_exit: bool,
     recent_agent_process_exit: Option<RecentAgentProcessExit>,
     agent_process_acquisition_pending: bool,
@@ -204,6 +205,7 @@ impl TerminalState {
             last_agent_completion_seq: None,
             revision: 0,
             launch_argv: None,
+            pinned: false,
             respawn_shell_on_exit: false,
             recent_agent_process_exit: None,
             agent_process_acquisition_pending: false,
@@ -355,6 +357,10 @@ impl TerminalState {
     pub fn with_launch_argv(mut self, argv: Vec<String>) -> Self {
         self.launch_argv = Some(argv);
         self
+    }
+
+    pub fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
     }
 
     pub fn with_respawn_shell_on_exit(mut self) -> Self {
@@ -2439,6 +2445,55 @@ impl TerminalState {
 
     pub fn managed_agent_kind(&self) -> Option<Agent> {
         self.managed_agent.map(|managed| managed.kind)
+    }
+
+    /// Prepare the terminal for a fresh agent process launched with `argv`.
+    /// The pane's name, label, pin, and launch command survive; agent runtime
+    /// authority, session identity, and detection state belong to the old
+    /// process and are cleared.
+    pub fn begin_agent_restart(
+        &mut self,
+        kind: Agent,
+        argv: Vec<String>,
+        now: Instant,
+        settle_delay: Duration,
+        timeout: Duration,
+        respawn_shell_on_exit: bool,
+    ) {
+        self.reset_program_status_at(now);
+        self.reset_process_detection();
+        self.hook_authority = None;
+        self.persisted_agent_session = None;
+        self.reported_resume = None;
+        self.reported_resume_revision = self.reported_resume_revision.wrapping_add(1);
+        self.agent_metadata.clear();
+        self.metadata_report_agents.clear();
+        self.suppressed_full_lifecycle_hook_reports.clear();
+        self.stale_full_lifecycle_hook_sessions.clear();
+        self.state = AgentState::Unknown;
+        self.last_agent_state_change_seq = None;
+        self.last_agent_state_change_at = None;
+        self.last_agent_completion_seq = None;
+        self.pending_agent_resume_plan = None;
+        self.managed_agent_launch_session = None;
+        self.restore_error = None;
+        self.codex_prompt_ready = false;
+        self.detected_agent = Some(kind);
+        self.launch_argv = Some(argv);
+        self.respawn_shell_on_exit = respawn_shell_on_exit;
+        self.agent_process_acquisition_pending = true;
+        self.managed_agent = Some(ManagedAgent {
+            kind,
+            phase: ManagedAgentPhase::Pending {
+                ready_after: now.checked_add(settle_delay),
+                deadline: now.checked_add(timeout).unwrap_or(now),
+                observed_expected: false,
+            },
+        });
+        self.agent_name_owner = self.agent_name.as_ref().map(|_| AgentNameOwner {
+            agent_label: crate::detect::agent_label(kind).to_string(),
+            session_ref: None,
+        });
     }
 
     pub fn next_managed_agent_deadline(&self) -> Option<Instant> {
@@ -6861,6 +6916,43 @@ mod tests {
         assert!(change.is_none());
         assert_eq!(terminal.state, AgentState::Working);
         assert!(terminal.hook_authority.is_some());
+    }
+
+    #[test]
+    fn agent_restart_preserves_pane_identity_and_resets_old_runtime_state() {
+        let mut terminal = test_terminal();
+        terminal.set_pinned(true);
+        terminal.set_manual_label("worker pane".into());
+        terminal.set_agent_name("worker".into());
+        terminal.set_detected_state(Some(Agent::Vibe), AgentState::Idle);
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "mistral-vibe".into(),
+            agent: "vibe".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("old-session").unwrap(),
+        });
+        let now = Instant::now();
+        terminal.begin_agent_restart(
+            Agent::Vibe,
+            vec!["vibe".into(), "--auto-approve".into()],
+            now,
+            Duration::from_secs(3),
+            Duration::from_secs(30),
+            true,
+        );
+
+        assert_eq!(terminal.agent_name.as_deref(), Some("worker"));
+        assert_eq!(terminal.manual_label.as_deref(), Some("worker pane"));
+        assert!(terminal.pinned);
+        assert_eq!(
+            terminal.launch_argv.as_deref(),
+            Some(&["vibe".to_string(), "--auto-approve".to_string()][..])
+        );
+        assert!(terminal.respawn_shell_on_exit);
+        assert!(terminal.managed_agent_launch_pending());
+        assert!(!terminal.managed_agent_interactive_ready());
+        assert!(terminal.persisted_agent_session.is_none());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Vibe));
+        assert_eq!(terminal.state, AgentState::Unknown);
     }
 
     #[test]

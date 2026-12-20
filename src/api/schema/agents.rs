@@ -186,6 +186,19 @@ pub enum AgentViewSortOrder {
 
 cli_params! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct AgentRestartParams => AgentRestartProjection {
+        pub pane_id: String => Field::new(String::new()).input(bindings::restart_pane()),
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub args: Vec<String> => Field::new(Vec::new()).input(bindings::agent_args()),
+        /// Startup timeout in milliseconds. Values must be greater than 3000 and at most 300000.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
+            .help("Wait for interactive readiness (default: 30000; max: 300000)")),
+    }
+}
+
+cli_params! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
     pub struct AgentStartParams => AgentStartProjection {
         pub name: String => Field::new(String::new()).input(bindings::text_position("name", "NAME", 0)),
         pub kind: String => Field::new(String::new()).input(bindings::kind()),
@@ -273,6 +286,8 @@ pub struct AgentInfo {
     pub tab_id: String,
     pub pane_id: String,
     pub focused: bool,
+    #[serde(default)]
+    pub pinned: bool,
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub launch_pending: bool,
     #[serde(default, skip_serializing_if = "super::is_false")]

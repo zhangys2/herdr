@@ -451,6 +451,7 @@ fn unavailable_restored_terminal(
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
         terminal.launch_argv = pane.launch_argv.clone();
+        terminal.pinned = pane.pinned;
         if let Some(session) = restored_terminal_agent_session(pane.agent_session.as_ref(), false) {
             terminal.set_persisted_agent_session(session);
         }
@@ -538,11 +539,12 @@ fn restore_tab(
             .and_then(|pane| pane.managed_agent_kind.as_deref())
             .and_then(crate::detect::parse_canonical_agent_label);
         let saved_launch_argv = saved_pane.and_then(|p| p.launch_argv.clone());
+        let saved_pinned = saved_pane.is_some_and(|pane| pane.pinned);
         let saved_agent_session = saved_pane.and_then(|p| p.agent_session.as_ref());
         let saved_agent_resume = saved_pane.and_then(saved_reported_resume);
         let saved_history =
             old_id.and_then(|old_id| history.and_then(|history| history.panes.get(old_id)));
-        let startup = {
+        let mut startup = {
             let mut agent_restore = AgentRestoreState {
                 enabled: runtime_context.resume_agents_on_restore,
                 resumed_sessions: resumed_agent_sessions,
@@ -555,6 +557,18 @@ fn restore_tab(
                 &mut agent_restore,
             )
         };
+        if let (Some(plan), Some(saved)) =
+            (startup.restore_plan.as_mut(), saved_launch_argv.as_ref())
+        {
+            if let Some(merged) = crate::agent_resume::merge_launch_argv(saved, &plan.argv) {
+                plan.argv = merged;
+            }
+        }
+        let restored_launch_argv = startup
+            .restore_plan
+            .as_ref()
+            .map(|plan| plan.argv.clone())
+            .or_else(|| saved_launch_argv.clone());
         let restored_agent_resume = saved_agent_resume
             .filter(|_| !startup.duplicate_agent_session)
             .map(reported_resume_from_snapshot);
@@ -597,6 +611,10 @@ fn restore_tab(
             let terminal_id = TerminalId::alloc();
             let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone())
                 .with_pending_agent_resume_plan(plan);
+            terminal.pinned = saved_pinned;
+            if let Some(argv) = restored_launch_argv.clone() {
+                terminal = terminal.with_launch_argv(argv);
+            }
             if let Some(label) = saved_label {
                 terminal.set_manual_label(label);
             }
@@ -635,6 +653,23 @@ fn restore_tab(
             continue;
         }
 
+        let spawn_shell = || {
+            TerminalRuntime::spawn_with_initial_history(
+                *id,
+                rows,
+                cols,
+                cwd.clone(),
+                runtime_context.scrollback_limit_bytes,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                runtime_context.shell_config,
+                &launch_env,
+                startup.initial_history_ansi,
+                runtime_context.events.clone(),
+                runtime_context.render_notify.clone(),
+                runtime_context.render_dirty.clone(),
+            )
+        };
         let runtime_result = {
             #[cfg(unix)]
             if let Some(imported) = imported_runtime {
@@ -650,41 +685,53 @@ fn restore_tab(
                     runtime_context.render_notify.clone(),
                     runtime_context.render_dirty.clone(),
                 )
+            } else if startup.restore_plan.is_none() {
+                match saved_launch_argv.as_deref() {
+                    Some(argv) => TerminalRuntime::spawn_argv_command(
+                        *id,
+                        rows,
+                        cols,
+                        cwd.clone(),
+                        argv,
+                        &launch_env,
+                        crate::pane::AgentDetection::Enabled,
+                        runtime_context.scrollback_limit_bytes,
+                        crate::terminal_theme::TerminalTheme::default(),
+                        None,
+                        runtime_context.events.clone(),
+                        runtime_context.render_notify.clone(),
+                        runtime_context.render_dirty.clone(),
+                    ),
+                    None => spawn_shell(),
+                }
             } else {
-                TerminalRuntime::spawn_with_initial_history(
-                    *id,
-                    rows,
-                    cols,
-                    cwd.clone(),
-                    runtime_context.scrollback_limit_bytes,
-                    crate::terminal_theme::TerminalTheme::default(),
-                    None,
-                    runtime_context.shell_config,
-                    &launch_env,
-                    startup.initial_history_ansi,
-                    runtime_context.events.clone(),
-                    runtime_context.render_notify.clone(),
-                    runtime_context.render_dirty.clone(),
-                )
+                spawn_shell()
             }
 
             #[cfg(not(unix))]
             {
-                TerminalRuntime::spawn_with_initial_history(
-                    *id,
-                    rows,
-                    cols,
-                    cwd.clone(),
-                    runtime_context.scrollback_limit_bytes,
-                    crate::terminal_theme::TerminalTheme::default(),
-                    None,
-                    runtime_context.shell_config,
-                    &launch_env,
-                    startup.initial_history_ansi,
-                    runtime_context.events.clone(),
-                    runtime_context.render_notify.clone(),
-                    runtime_context.render_dirty.clone(),
-                )
+                if startup.restore_plan.is_none() {
+                    match saved_launch_argv.as_deref() {
+                        Some(argv) => TerminalRuntime::spawn_argv_command(
+                            *id,
+                            rows,
+                            cols,
+                            cwd.clone(),
+                            argv,
+                            &launch_env,
+                            crate::pane::AgentDetection::Enabled,
+                            runtime_context.scrollback_limit_bytes,
+                            crate::terminal_theme::TerminalTheme::default(),
+                            None,
+                            runtime_context.events.clone(),
+                            runtime_context.render_notify.clone(),
+                            runtime_context.render_dirty.clone(),
+                        ),
+                        None => spawn_shell(),
+                    }
+                } else {
+                    spawn_shell()
+                }
             }
         };
 
@@ -692,9 +739,12 @@ fn restore_tab(
             Ok(runtime) => {
                 let terminal_id = TerminalId::alloc();
                 let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
-                if was_imported {
-                    if let Some(argv) = saved_launch_argv {
-                        terminal = terminal.with_launch_argv(argv).with_respawn_shell_on_exit();
+                terminal.pinned = saved_pinned;
+                if let Some(argv) = restored_launch_argv {
+                    let respawn_shell = was_imported || startup.restore_plan.is_none();
+                    terminal = terminal.with_launch_argv(argv);
+                    if respawn_shell {
+                        terminal = terminal.with_respawn_shell_on_exit();
                     }
                 }
                 if let Some(label) = saved_label {
@@ -1563,6 +1613,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            pinned: false,
                         },
                     )]),
                     zoomed: false,
@@ -1645,6 +1696,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                pinned: false,
                             },
                         ),
                         (
@@ -1657,6 +1709,7 @@ mod tests {
                                 agent_session: None,
                                 agent_resume: None,
                                 launch_argv: None,
+                                pinned: false,
                             },
                         ),
                     ]),
@@ -1711,6 +1764,7 @@ mod tests {
                     agent_session: None,
                     agent_resume: None,
                     launch_argv: None,
+                    pinned: false,
                 },
             )
         };
@@ -1727,6 +1781,7 @@ mod tests {
             }),
             agent_resume: None,
             launch_argv: None,
+            pinned: false,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -1879,6 +1934,7 @@ mod tests {
                             }),
                             agent_resume: None,
                             launch_argv: None,
+                            pinned: false,
                         },
                     )]),
                     zoomed: false,
@@ -2172,6 +2228,155 @@ mod tests {
         }
     }
 
+    fn single_pane_session(pane: super::super::snapshot::PaneSnapshot) -> SessionSnapshot {
+        let cwd = pane.cwd.clone();
+        SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: vec![WorkspaceSnapshot {
+                id: Some("workspace".into()),
+                custom_name: None,
+                identity_cwd: cwd,
+                worktree_space: None,
+                public_pane_numbers: HashMap::new(),
+                next_public_pane_number: 0,
+                public_tab_numbers: Vec::new(),
+                next_public_tab_number: 0,
+                tabs: vec![TabSnapshot {
+                    custom_name: None,
+                    layout: LayoutSnapshot::Pane(0),
+                    panes: HashMap::from([(0, pane)]),
+                    zoomed: false,
+                    focused: Some(0),
+                    root_pane: Some(0),
+                }],
+                active_tab: 0,
+            }],
+            active: Some(0),
+            selected: 0,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: Default::default(),
+        }
+    }
+
+    fn restored_single_terminal(
+        pane: super::super::snapshot::PaneSnapshot,
+    ) -> (TerminalState, HashMap<TerminalId, TerminalRuntime>) {
+        let snapshot = single_pane_session(pane);
+        let (events, _event_rx) = mpsc::channel(4);
+        let (_workspaces, terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        (terminals.into_values().next().expect("terminal"), runtimes)
+    }
+
+    #[tokio::test]
+    async fn restore_preserves_pinned_metadata() {
+        let cwd = std::env::current_dir().unwrap();
+        let (terminal, runtimes) = restored_single_terminal(super::super::snapshot::PaneSnapshot {
+            cwd,
+            label: Some("pinned".into()),
+            agent_name: None,
+            managed_agent_kind: None,
+            agent_session: None,
+            agent_resume: None,
+            launch_argv: None,
+            pinned: true,
+        });
+        assert!(terminal.pinned);
+        assert_eq!(terminal.manual_label.as_deref(), Some("pinned"));
+        for (_, runtime) in runtimes {
+            runtime.shutdown();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_merges_saved_launch_argv_with_native_agent_resume() {
+        let cwd = std::env::current_dir().unwrap();
+        let (terminal, runtimes) = {
+            let snapshot = single_pane_session(super::super::snapshot::PaneSnapshot {
+                cwd,
+                label: Some("worker".into()),
+                agent_name: Some("worker".into()),
+                managed_agent_kind: Some("vibe".into()),
+                agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
+                    source: "mistral-vibe".into(),
+                    agent: "vibe".into(),
+                    kind: crate::agent_resume::AgentSessionRefKind::Id,
+                    value: "vibe-session".into(),
+                }),
+                agent_resume: None,
+                launch_argv: Some(vec!["vibe".into(), "--auto-approve".into()]),
+                pinned: true,
+            });
+            let (events, _event_rx) = mpsc::channel(4);
+            let (_workspaces, terminals, runtimes) = restore(
+                &snapshot,
+                None,
+                24,
+                80,
+                0,
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+                true,
+                events,
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            );
+            (terminals.into_values().next().expect("terminal"), runtimes)
+        };
+        let expected = vec![
+            "vibe".to_string(),
+            "--auto-approve".to_string(),
+            "--resume".to_string(),
+            "vibe-session".to_string(),
+        ];
+        assert!(runtimes.is_empty());
+        assert!(terminal.pinned);
+        assert_eq!(terminal.launch_argv.as_deref(), Some(expected.as_slice()));
+        let plan = terminal
+            .pending_agent_resume_plan
+            .as_ref()
+            .expect("native resume plan");
+        assert_eq!(plan.argv, expected);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn restore_relaunches_persisted_command_pane_argv() {
+        let cwd = std::env::current_dir().unwrap();
+        let launch_argv = vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()];
+        let (terminal, runtimes) = restored_single_terminal(super::super::snapshot::PaneSnapshot {
+            cwd,
+            label: None,
+            agent_name: None,
+            managed_agent_kind: None,
+            agent_session: None,
+            agent_resume: None,
+            launch_argv: Some(launch_argv.clone()),
+            pinned: false,
+        });
+        assert_eq!(
+            terminal.launch_argv.as_deref(),
+            Some(launch_argv.as_slice())
+        );
+        assert!(terminal.respawn_shell_on_exit);
+        assert_eq!(runtimes.len(), 1);
+        for (_, runtime) in runtimes {
+            runtime.shutdown();
+        }
+    }
+
     fn snapshot_with_saved_pane_history() -> (SessionSnapshot, SessionHistorySnapshot) {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         let mut panes = HashMap::new();
@@ -2185,6 +2390,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                pinned: false,
             },
         );
         let mut history = SessionHistorySnapshot {

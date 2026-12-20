@@ -53,6 +53,62 @@ impl ReportedAgentResume {
     }
 }
 
+fn same_program(saved: &str, resume: &str) -> bool {
+    let program_name = |value: &str| {
+        value
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(value)
+            .trim_end_matches(".exe")
+            .to_ascii_lowercase()
+    };
+    !saved.is_empty() && program_name(saved) == program_name(resume)
+}
+
+/// Combine a saved launch command with the resume command for the same
+/// program so launch flags survive a daemon restart. Returns `None` when the
+/// two commands do not launch the same program.
+pub fn merge_launch_argv(saved: &[String], resume: &[String]) -> Option<Vec<String>> {
+    let (saved_program, saved_args) = saved.split_first()?;
+    let (resume_program, resume_args) = resume.split_first()?;
+    if !same_program(saved_program, resume_program) {
+        return None;
+    }
+    if resume_args.is_empty() || saved_args.is_empty() {
+        return Some(saved.to_vec());
+    }
+    if saved_args
+        .windows(resume_args.len())
+        .any(|window| window == resume_args)
+    {
+        return Some(saved.to_vec());
+    }
+    let markers: Vec<&str> = resume_args
+        .iter()
+        .filter_map(|arg| {
+            if arg.starts_with('-') {
+                arg.split_once('=')
+                    .map(|(_, value)| value)
+                    .filter(|value| !value.is_empty())
+            } else {
+                Some(arg.as_str())
+            }
+        })
+        .collect();
+    if !markers.is_empty()
+        && markers.iter().all(|marker| {
+            saved_args
+                .iter()
+                .any(|arg| arg == marker || arg.contains(marker))
+        })
+    {
+        return Some(saved.to_vec());
+    }
+    let mut merged = saved.to_vec();
+    merged.extend(resume_args.iter().cloned());
+    Some(merged)
+}
+
 /// Restore types the command into the pane's shell, so the executable must be a
 /// bare command name: shells disagree on how to invoke a quoted path.
 pub fn validate_resume_argv(argv: &[String]) -> Result<(), String> {
@@ -993,5 +1049,59 @@ mod tests {
             &AgentSessionRef::path(&agy_session).unwrap()
         )
         .is_none());
+    }
+
+    #[test]
+    fn merge_launch_argv_preserves_flags_when_adding_resume_command() {
+        assert_eq!(
+            merge_launch_argv(
+                &argv(&["vibe", "--auto-approve"]),
+                &argv(&["vibe", "--resume", "vibe-session"])
+            ),
+            Some(argv(&[
+                "vibe",
+                "--auto-approve",
+                "--resume",
+                "vibe-session"
+            ]))
+        );
+        assert_eq!(
+            merge_launch_argv(
+                &argv(&["/usr/local/bin/codex", "--full-auto"]),
+                &argv(&["codex", "resume", "codex-session"])
+            ),
+            Some(argv(&[
+                "/usr/local/bin/codex",
+                "--full-auto",
+                "resume",
+                "codex-session"
+            ]))
+        );
+        assert_eq!(
+            merge_launch_argv(
+                &argv(&["vibe", "--auto-approve", "--resume", "vibe-session"]),
+                &argv(&["vibe", "--resume", "vibe-session"])
+            ),
+            Some(argv(&[
+                "vibe",
+                "--auto-approve",
+                "--resume",
+                "vibe-session"
+            ]))
+        );
+        assert_eq!(
+            merge_launch_argv(
+                &argv(&["omp", "--resume=omp-session", "--yolo"]),
+                &argv(&["omp", "--resume=omp-session"])
+            ),
+            Some(argv(&["omp", "--resume=omp-session", "--yolo"]))
+        );
+        assert_eq!(
+            merge_launch_argv(
+                &argv(&["vibe", "--auto-approve"]),
+                &argv(&["codex", "resume", "codex-session"])
+            ),
+            None
+        );
     }
 }

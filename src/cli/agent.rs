@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams,
-    AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentRestartParams,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentWaitParams, EmptyParams, ErrorBody,
+    ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -60,6 +60,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Wait(params) => agent_wait(params),
         Operation::Prompt(params) => agent_prompt(params),
         Operation::Start(params) => agent_start(params),
+        Operation::Restart(params) => agent_restart(params),
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
     }
@@ -348,6 +349,60 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     }
 }
 
+fn agent_restart(params: AgentRestartParams) -> std::io::Result<i32> {
+    let AgentRestartParams {
+        pane_id,
+        args,
+        timeout_ms,
+    } = params;
+    let response = super::send_request(&Request {
+        id: "cli:agent:restart".into(),
+        method: Method::AgentRestart(AgentRestartParams {
+            pane_id: pane_id.clone(),
+            args,
+            timeout_ms,
+        }),
+    })?;
+    if response.get("error").is_some() {
+        return super::print_response(&response);
+    }
+    let Some(expected_terminal_id) = response["result"]["agent"]["terminal_id"].as_str() else {
+        return super::print_response(&cli_agent_error(
+            "cli:agent:restart",
+            "agent_restart_failed",
+            "agent restart response did not include terminal_id",
+        ));
+    };
+    let expected_kind = response["result"]["agent"]["agent"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let expected_name = response["result"]["agent"]["name"]
+        .as_str()
+        .map(str::to_owned);
+    let poll_target = expected_name.as_deref().unwrap_or(&pane_id);
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
+    match wait_for_agent_ready(
+        poll_target,
+        &pane_id,
+        timeout,
+        &expected_kind,
+        expected_terminal_id,
+        expected_name.as_deref(),
+        "cli:agent:restart",
+    ) {
+        Ok(Ok(agent)) => {
+            let mut response = response;
+            response["result"]["agent"] = agent;
+            super::print_response(&response)
+        }
+        Ok(Err(error)) => super::print_response(&error),
+        Err(err) => {
+            print_agent_transport_error(err, "cli:agent:restart", "agent_restart_transport_failed")
+        }
+    }
+}
+
 fn agent_list() -> std::io::Result<i32> {
     super::print_response(&super::send_request(&Request {
         id: "cli:agent:list".into(),
@@ -399,49 +454,73 @@ fn wait_for_named_agent(
     expected_kind: &str,
     expected_terminal_id: &str,
 ) -> std::io::Result<Result<serde_json::Value, serde_json::Value>> {
+    wait_for_agent_ready(
+        name,
+        fallback_pane_id,
+        timeout,
+        expected_kind,
+        expected_terminal_id,
+        Some(name),
+        "cli:agent:start",
+    )
+}
+
+fn wait_for_agent_ready(
+    poll_target: &str,
+    fallback_pane_id: &str,
+    timeout: Duration,
+    expected_kind: &str,
+    expected_terminal_id: &str,
+    expected_name: Option<&str>,
+    request_id: &str,
+) -> std::io::Result<Result<serde_json::Value, serde_json::Value>> {
     let deadline = Instant::now().checked_add(timeout);
     let mut first_poll = true;
     loop {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Let the server reconcile its matching startup deadline before
             // returning so the pending name is immediately reusable.
-            let _ = resolve_agent_target_unchecked(name, "cli:agent:start:timeout");
-            return Ok(Err(agent_wait_timeout()));
+            let _ = resolve_agent_target_unchecked(poll_target, &format!("{request_id}:timeout"));
+            return Ok(Err(agent_wait_timeout_with_request(request_id)));
         }
-        let poll_id = "cli:agent:start";
         let mut response = if first_poll {
             first_poll = false;
-            resolve_agent_target(name, poll_id)?
+            resolve_agent_target(poll_target, request_id)?
         } else {
-            resolve_agent_target_unchecked(name, poll_id)?
+            resolve_agent_target_unchecked(poll_target, request_id)?
         };
         if response.get("error").is_some() {
-            response = resolve_agent_target_unchecked(fallback_pane_id, poll_id)?;
+            response = resolve_agent_target_unchecked(fallback_pane_id, request_id)?;
             if response.get("error").is_some() {
                 std::thread::sleep(AGENT_START_POLL_INTERVAL);
                 continue;
             }
         }
         let agent = &response["result"]["agent"];
+        let identity_lost =
+            || agent_name_lost_error(request_id, expected_name.unwrap_or(fallback_pane_id));
         let outcome = if agent["terminal_id"].as_str() != Some(expected_terminal_id) {
-            Some(Err(agent_name_lost_error("cli:agent:start", name)))
+            Some(Err(identity_lost()))
         } else if let Some(actual) = agent["agent"]
             .as_str()
             .filter(|actual| *actual != expected_kind)
         {
             Some(Err(cli_agent_error(
-                "cli:agent:start",
+                request_id,
                 "agent_kind_mismatch",
                 format!("expected {expected_kind}, detected {actual}"),
             )))
-        } else if agent["name"].as_str() != Some(name) {
-            Some(Err(agent_name_lost_error("cli:agent:start", name)))
+        } else if expected_name.is_some_and(|name| agent["name"].as_str() != Some(name)) {
+            Some(Err(identity_lost()))
         } else {
             match agent["agent_status"].as_str() {
                 Some("blocked") => Some(Err(cli_agent_error(
-                    "cli:agent:start",
+                    request_id,
                     "agent_not_ready",
-                    format!("agent {name} is blocked during startup and is not ready for prompts"),
+                    format!(
+                        "agent {} is blocked during startup and is not ready for prompts",
+                        expected_name.unwrap_or(fallback_pane_id)
+                    ),
                 ))),
                 Some("unknown")
                     if expected_kind == "codex"
@@ -455,7 +534,7 @@ fn wait_for_named_agent(
                 }
                 Some("idle" | "done") if !agent["launch_pending"].as_bool().unwrap_or(false) => {
                     Some(Err(cli_agent_error(
-                        "cli:agent:start",
+                        request_id,
                         "agent_start_failed",
                         "agent process exited before becoming interactive",
                     )))
@@ -552,12 +631,8 @@ fn print_agent_transport_error(
     super::print_response(&cli_agent_error(request_id, code, err.to_string()))
 }
 
-fn agent_wait_timeout() -> serde_json::Value {
-    cli_agent_error(
-        "cli:agent:start",
-        "timeout",
-        "timed out waiting for agent startup",
-    )
+fn agent_wait_timeout_with_request(request_id: &str) -> serde_json::Value {
+    cli_agent_error(request_id, "timeout", "timed out waiting for agent startup")
 }
 
 fn cli_agent_error(id: &str, code: &str, message: impl Into<String>) -> serde_json::Value {

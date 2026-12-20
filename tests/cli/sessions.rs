@@ -830,3 +830,135 @@ fn server_start_restores_legacy_session_through_api_identity() {
 
     cleanup_spawned_herdr(herdr, base);
 }
+
+#[test]
+fn pinned_pane_and_launch_argv_survive_server_restart() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let marker = base.join("restart-marker");
+    let marker_arg = marker.to_string_lossy().into_owned();
+
+    let mut herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &[
+            "workspace",
+            "create",
+            "--cwd",
+            base.to_str().unwrap(),
+            "--label",
+            "wave2-persist",
+        ],
+    );
+    let workspace_id = created["result"]["workspace"]["workspace_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let layout_request = serde_json::json!({
+        "id": "layout-persist",
+        "method": "layout.apply",
+        "params": {
+            "workspace_id": workspace_id,
+            "tab_label": "persist-tab",
+            "focus": false,
+            "root": {
+                "type": "pane",
+                "label": "persist-pane",
+                "command": [
+                    "/bin/sh",
+                    "-c",
+                    format!("printf '%s\\n' \"$1\" >> {marker_arg}; sleep 30"),
+                    "sh",
+                    "--auto-approve"
+                ],
+                "env": {}
+            }
+        }
+    });
+    let applied = send_request(&socket_path, &layout_request.to_string());
+    assert!(
+        applied.get("error").is_none(),
+        "layout.apply failed: {applied}"
+    );
+    let pane_id = applied["result"]["layout"]["root"]["pane_id"]
+        .as_str()
+        .expect("applied layout root pane id")
+        .to_string();
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            fs::read_to_string(&marker).is_ok_and(|text| text.contains("--auto-approve"))
+        }),
+        "command pane should run its launch argv before restart"
+    );
+
+    let pinned = run_cli_json(&socket_path, &["pane", "pin", &pane_id]);
+    assert_eq!(pinned["result"]["pane"]["pinned"], true);
+    let listed = run_cli_json(
+        &socket_path,
+        &["pane", "list", "--workspace", &workspace_id],
+    );
+    assert!(
+        listed["result"]["panes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pane| pane["pane_id"] == pane_id && pane["pinned"] == true),
+        "pane.list should expose pinned: {listed}"
+    );
+
+    let stopped = run_cli(&socket_path, &["server", "stop"]);
+    assert!(
+        stopped.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    let pid = herdr.child.process_id();
+    assert!(herdr.child.wait().unwrap().success());
+    unregister_spawned_herdr_pid(pid);
+    drop(herdr);
+
+    let restarted = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let workspaces = run_cli_json(&socket_path, &["workspace", "list"]);
+    let restored_workspace_id = workspaces["result"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|workspace| workspace["label"] == "wave2-persist")
+        .and_then(|workspace| workspace["workspace_id"].as_str())
+        .expect("restored workspace")
+        .to_string();
+    let panes = run_cli_json(
+        &socket_path,
+        &["pane", "list", "--workspace", &restored_workspace_id],
+    );
+    let restored_pane = panes["result"]["panes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pane| pane["label"] == "persist-pane")
+        .expect("restored persist pane");
+    assert_eq!(restored_pane["pinned"], true);
+    let restored_pane_id = restored_pane["pane_id"].as_str().unwrap().to_string();
+    let fetched = run_cli_json(&socket_path, &["pane", "get", &restored_pane_id]);
+    assert_eq!(fetched["result"]["pane"]["pinned"], true);
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            fs::read_to_string(&marker).is_ok_and(|text| text.lines().count() >= 2)
+        }),
+        "restored command pane should rerun its persisted launch argv: {:?}",
+        fs::read_to_string(&marker)
+    );
+    assert!(fs::read_to_string(&marker)
+        .unwrap()
+        .lines()
+        .all(|line| line == "--auto-approve"));
+
+    let unpinned = run_cli_json(&socket_path, &["pane", "unpin", &restored_pane_id]);
+    assert_eq!(unpinned["result"]["pane"]["pinned"], false);
+
+    cleanup_spawned_herdr(restarted, base);
+}
