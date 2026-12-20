@@ -346,7 +346,7 @@ window_title = "{hostname}: {workspace}"
 
 `client.window_title.set` は設定されたタイトルを上書きし、`client.window_title.clear` がそれを戻します。
 
-Agent の状態は、デフォルトではコンパクトな色付きドットで表示されます。blocked、working、done、idle、unknown を色だけでなく形でも区別するには、設定画面で **distinct symbols** を選ぶか、次のように設定します:
+Agent の状態は、デフォルトではコンパクトな色付きドットで表示されます。blocked、working、done、idle、unknown、exited を色だけでなく形でも区別するには、設定画面で **distinct symbols** を選ぶか、次のように設定します:
 
 ```toml
 [ui]
@@ -378,7 +378,7 @@ rows = [
 Agent の行では、次の組み込みトークンを使えます:
 
 - `state_icon` — エージェントの意味的な状態を示す色付きアイコン。
-- `state_text` — `idle`、`working`、`blocked`、`done`、`unknown`。報告された表示ラベルがある場合はそれも含みます。
+- `state_text` — `idle`、`working`、`blocked`、`done`、`unknown`、`exited`。報告された表示ラベルがある場合はそれも含みます。
 - `machine` — クライアントに複数のマシンがある場合のマシンラベル。ローカルマシン 1 台だけの場合は省略されます。
 - `workspace` — ワークスペース名。
 - `tab` — 利用可能な場合はタブ名。
@@ -556,7 +556,7 @@ startup_per_agent_delay_ms = 100
 
 起動時の競合を減らすため、自動復元ではデフォルトで 100 ミリ秒間隔でエージェントを 1 つずつ起動します。起動条件を満たした最初のエージェントはすぐに起動します。`startup_per_agent_delay_ms = 0` で間隔を無効にできます。手動起動と明示的なターミナルへの接続には影響しません。変更を適用するには Herdr サーバーを再起動してください。
 
-公式インテグレーションからの有効なネイティブセッション参照を持つペインだけが再開できます。その他のペインは通常のシェルとして復元されます。対応する Agent と永続化の挙動については、[セッション状態と復元](/docs/session-state/)を参照してください。
+ネイティブ会話の resume には、公式インテグレーションからの有効なネイティブセッション参照、またはエージェントが報告した resume コマンドが必要です。Herdr は各ペインの `launch_argv` と `pinned` フラグも永続化します。ネイティブ resume が適用されない場合、保存済み `launch_argv` があるペインはそのコマンドで再起動されるため、`--auto-approve` のようなフラグは再起動後も残ります。その他のペインは通常のシェルとして復元されます。対応する Agent と永続化の挙動については、[セッション状態と復元](/docs/session-state/)を参照してください。
 
 ## IME カーソルトラッキング
 

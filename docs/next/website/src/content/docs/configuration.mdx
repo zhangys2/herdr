@@ -350,7 +350,7 @@ The title renders on the Herdr server, so `{hostname}` names the machine the pan
 
 `client.window_title.set` overrides the configured title until `client.window_title.clear` hands it back.
 
-Agent status uses compact colored dots by default. To distinguish blocked, working, done, idle, and unknown states by shape as well as color, choose **distinct symbols** in Settings or configure:
+Agent status uses compact colored dots by default. To distinguish blocked, working, done, idle, unknown, and exited states by shape as well as color, choose **distinct symbols** in Settings or configure:
 
 ```toml
 [ui]
@@ -382,7 +382,7 @@ rows = [
 Agent rows accept these built-in tokens:
 
 - `state_icon` — colored icon for the agent's semantic state.
-- `state_text` — `idle`, `working`, `blocked`, `done`, or `unknown`, including a reported display label when present.
+- `state_text` — `idle`, `working`, `blocked`, `done`, `unknown`, or `exited`, including a reported display label when present.
 - `machine` — machine label when the client has multiple machines; omitted for a single local machine.
 - `workspace` — workspace name.
 - `tab` — tab name when available.
@@ -560,7 +560,7 @@ startup_per_agent_delay_ms = 100
 
 Automatic restores start one agent at a time, 100 milliseconds apart by default, to reduce startup contention. The first eligible agent starts immediately. Set `startup_per_agent_delay_ms = 0` to disable spacing. Manual launches and explicit terminal attaches are unaffected. Restart the Herdr server to apply changes.
 
-Only panes with a valid native session reference from an official integration can resume; other panes restore as normal shells. See [Session state and restore](/docs/session-state/) for supported Agents and persistence behavior.
+Native conversation resume still requires a valid native session reference from an official integration, or an agent-reported resume command. Herdr also persists each pane's `launch_argv` and `pinned` flag. When native resume does not apply, a pane with saved `launch_argv` is relaunched with that command so flags such as `--auto-approve` survive the restart. Other panes restore as normal shells. See [Session state and restore](/docs/session-state/) for supported Agents and persistence behavior.
 
 ## IME cursor tracking
 

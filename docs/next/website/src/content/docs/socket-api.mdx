@@ -39,8 +39,8 @@ The socket API can:
 
 - create, list, focus, rename, and close workspaces
 - create, list, focus, rename, and close tabs
-- list, inspect, split, swap, focus, resize, rename, read, close, and send input to panes
-- list, inspect, read, prompt, wait on, rename, focus, start, and attach agents through CLI helpers
+- list, inspect, split, swap, focus, resize, rename, pin, unpin, read, close, and send input to panes
+- list, inspect, read, prompt, wait on, rename, focus, start, restart, and attach agents through CLI helpers
 - report custom agent state from hooks and plugins
 - subscribe to events and wait for output or state changes
 - install and uninstall built-in integrations
@@ -103,15 +103,17 @@ Raw socket method names use dot notation:
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
 | Tab | `tab.create`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
-| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
+| Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.pin`, `pane.unpin`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
-| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.new`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
+| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.new`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.restart`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
 
-`agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
+`agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `until` accepts `idle`, `working`, `blocked`, `done`, `unknown`, and `exited`. Without `until`, the wait matches `idle`, `done`, or `blocked`. If the agent exits and `exited` was not requested, the wait returns `agent_not_running`. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
+
+`agent.start` returns `agent_cwd_missing` when the target pane's reported `cwd` is not an existing directory. `agent.restart` stops the pane's agent and relaunches its saved launch command. Optional `args` replace the saved arguments. The response type is `agent_started` and includes the launched `argv`.
 
 `workspace.move_block` atomically moves the ordered `workspace_ids` before `before_workspace_id`; omit the anchor to move the block to the end. The ids must be unique and the anchor cannot be part of the block. The response contains the authoritative ordered workspace list.
 
@@ -175,6 +177,10 @@ pane.
 ```
 
 Clients can treat `offset_from_bottom == 0` as at-bottom state.
+
+`PaneInfo` and `AgentInfo` include `cwd_exists`, which is true when the reported `cwd` currently exists as a directory, and `pinned`, a persisted boolean that defaults to `false`. `pane.pin` and `pane.unpin` set `pinned` and return the updated `PaneInfo`. Pinning does not change layout or process state, and the flag survives a server restart.
+
+When an agent is `blocked`, pane and agent get/list responses and `pane.agent_status_changed` can include `blocked_summary`. The object requires `kind` (the matched detection rule ID, or `reported_blocker` for an agent-reported state) and can include `prompt`, `choices`, and `summary`. The field is omitted once the agent is no longer blocked.
 
 ### Pane graphics
 
@@ -418,8 +424,8 @@ saved-machine client, the selected server's view applies to the combined agent
 list. Current workspace and tab context includes that selected machine, so an
 identical ID on another machine does not match; independent filter branches,
 such as `status` being `blocked`, still match agents on any connected machine.
-Effective status values are `idle`, `working`, `blocked`, `done`, and `unknown`;
-`done` means idle and not yet seen.
+Effective status values are `idle`, `working`, `blocked`, `done`, `unknown`, and
+`exited`; `done` means idle and not yet seen.
 
 Sort fields are `workspace_order`, `tab_order`, `pane_order`, `attention`,
 `status`, `agent`, `seen`, `state_change_seq`, or `{"token":"name"}`. Sorts are
@@ -729,8 +735,10 @@ Pane and agent get/list responses can also include `model`, `approval_mode`, and
 through 100 measuring how much of the context window is in use. Hook-reported
 values take precedence over launch flags and screen detection. Launch-only
 values describe startup, not necessarily the agent's current settings. Claude's
-session hook reports the model and permission mode when supplied by Claude.
-Herdr can also read context usage from Vibe's `Usage N% ctx` footer at its idle prompt.
+session hook reports the model and permission mode at `SessionStart` when Claude
+supplies them; a later permission-mode change is not sampled until the next
+`SessionStart`. Herdr can also read context usage from Vibe's `Usage N% ctx`
+footer at its idle prompt.
 
 Use `pane.report_metadata` when a user hook wants to report telemetry or customize presentation without taking over lifecycle state from a Herdr integration.
 
@@ -762,6 +770,7 @@ Metadata reports do not change lifecycle state. `working`, `blocked`, `idle`, wa
 
 To report telemetry, specify `agent` and any known `model`, `approval_mode`, or
 `context_pct` fields. These fields also respect `applies_to_source` and `ttl_ms`.
+`context_pct` must be between 0 and 100; other values return `invalid_context_pct`.
 Telemetry belongs to the running agent; it is not saved in session snapshots.
 
 Token maps are per-resource patches. A string sets a key, JSON `null` clears it, and omitted keys remain unchanged. The latest accepted update wins. Optional TTL applies independently to token keys updated by that report. Pane tokens are exposed by pane and agent get/list responses and can be rendered as `$name` in Agent sidebar rows. A report may mention at most 16 token keys, and a pane or workspace may retain at most 32 keys. Token names are 1–32 ASCII letters, digits, underscores, or hyphens.
@@ -873,9 +882,12 @@ Use waits to coordinate agents and scripts.
 ```bash
 herdr agent wait w1:p1 --until done
 herdr agent wait w1:p1 --until blocked
+herdr agent wait w1:p1 --until exited
 ```
 
-Agent waits observe semantic state, not arbitrary command completion.
+Agent waits observe semantic state, not arbitrary command completion. A default
+wait does not treat `exited` as success; request `--until exited` to wait for
+process exit, or handle `agent_not_running` when the agent ends first.
 
 ## Response shapes
 
