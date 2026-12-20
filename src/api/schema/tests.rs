@@ -153,6 +153,55 @@ fn agent_start_and_prompt_requests_round_trip() {
 }
 
 #[test]
+fn agent_restart_request_round_trips() {
+    let request = Request {
+        id: "restart".into(),
+        method: Method::AgentRestart(crate::api::schema::AgentRestartParams {
+            pane_id: "w1:p2".into(),
+            args: vec!["--auto-approve".into(), "--model".into(), "large".into()],
+            timeout_ms: Some(12_000),
+        }),
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["method"], "agent.restart");
+    assert_eq!(json["params"]["pane_id"], "w1:p2");
+    assert_eq!(
+        json["params"]["args"],
+        serde_json::json!(["--auto-approve", "--model", "large"])
+    );
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), request);
+}
+
+#[test]
+fn pinned_field_defaults_false_and_is_always_published() {
+    let pane: PaneInfo = serde_json::from_value(serde_json::json!({
+        "pane_id": "w1:p1",
+        "terminal_id": "term",
+        "workspace_id": "w1",
+        "tab_id": "w1:t1",
+        "focused": false,
+        "agent_status": "idle",
+        "revision": 0
+    }))
+    .unwrap();
+    assert!(!pane.pinned);
+    assert_eq!(serde_json::to_value(&pane).unwrap()["pinned"], false);
+
+    let agent: AgentInfo = serde_json::from_value(serde_json::json!({
+        "terminal_id": "term",
+        "agent_status": "idle",
+        "workspace_id": "w1",
+        "tab_id": "w1:t1",
+        "pane_id": "w1:p1",
+        "focused": false,
+        "revision": 0
+    }))
+    .unwrap();
+    assert!(!agent.pinned);
+    assert_eq!(serde_json::to_value(&agent).unwrap()["pinned"], false);
+}
+
+#[test]
 fn agent_info_busy_children_is_optional_on_the_wire() {
     let agent = |extra: serde_json::Value| -> AgentInfo {
         let mut value = serde_json::json!({
@@ -935,6 +984,7 @@ fn worktree_request_and_response_round_trip() {
                 agent_status: AgentStatus::Unknown,
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
+                pinned: false,
                 agent_session: None,
                 scroll: None,
                 revision: 0,
@@ -1365,6 +1415,7 @@ fn create_response_round_trips_with_root_pane() {
                 agent_status: AgentStatus::Unknown,
                 state_labels: HashMap::new(),
                 tokens: HashMap::new(),
+                pinned: false,
                 agent_session: None,
                 scroll: None,
                 revision: 0,

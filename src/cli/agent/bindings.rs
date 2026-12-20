@@ -2,12 +2,13 @@ use clap::{ArgGroup, ArgMatches, Command};
 
 use crate::api::schema::agents::{
     AgentNewProjection, AgentPromptProjection, AgentPromptWaitProjection, AgentReadProjection,
-    AgentRenameProjection, AgentSendKeysProjection, AgentStartProjection, AgentWaitProjection,
+    AgentRenameProjection, AgentRestartProjection, AgentSendKeysProjection, AgentStartProjection,
+    AgentWaitProjection,
 };
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams,
-    AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, ReadFormat, ReadSource,
-    READ_FORMATS, READ_SOURCES,
+    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentRestartParams,
+    AgentSendKeysParams, AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, ReadFormat,
+    ReadSource, READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
@@ -162,6 +163,14 @@ pub(crate) fn pane() -> Input<String> {
     .help("Existing pane at an interactive shell prompt")
 }
 
+pub(crate) fn restart_pane() -> Input<String> {
+    Input::positional("pane_id", 0, |slot, value| {
+        *slot = super::super::normalize_pane_id(value);
+        Ok(())
+    })
+    .value_name("PANE")
+}
+
 pub(crate) fn rename_name() -> Input<Option<String>> {
     Input::positional("name", 1, |slot, value| {
         *slot = Some(value.to_owned());
@@ -240,6 +249,7 @@ pub(crate) enum Operation {
     Read(AgentReadParams),
     SendKeys(AgentSendKeysParams),
     Rename(AgentRenameParams),
+    Restart(AgentRestartParams),
     Wait(AgentWaitParams),
     Prompt(AgentPromptParams),
     Start(AgentStartParams),
@@ -288,6 +298,9 @@ pub(crate) fn command() -> Command {
         .subcommand(leaf("start", AgentStartProjection::arguments(), "Start a supported interactive agent in an existing pane")
             .override_usage("herdr agent start <NAME> --kind <KIND> --pane <ID> [OPTIONS] [-- [AGENT_ARG]...]")
             .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: herdr agent prompt <TARGET> <TEXT> --wait"))
+        .subcommand(leaf("restart", AgentRestartProjection::arguments(), "Restart the agent in a pane")
+            .override_usage("herdr agent restart <PANE> [OPTIONS] [-- [AGENT_ARG]...]")
+            .after_help("Stops the running agent process and launches the pane's saved launch command again, preserving flags such as --auto-approve. Arguments after -- replace the saved arguments. Success means the expected agent was detected in the same terminal and is ready for input."))
         .subcommand(leaf("attach", AttachProjection::arguments(), "Attach directly to an agent terminal")
             .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
@@ -319,6 +332,7 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
             Operation::Prompt(params)
         }
         "start" => Operation::Start(AgentStartProjection::from_matches(matches)?),
+        "restart" => Operation::Restart(AgentRestartProjection::from_matches(matches)?),
         "attach" => Operation::Attach(AttachProjection::from_matches(matches)?),
         "explain" => Operation::Explain(ExplainProjection::from_matches(matches)?),
         _ => return Err(ParseError::Usage(format!("unknown agent command: {name}"))),

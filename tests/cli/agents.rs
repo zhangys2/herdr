@@ -1906,3 +1906,251 @@ fn agent_wait_ignores_other_panes_and_errors_when_its_pane_closes() {
 
     cleanup_spawned_herdr(herdr, base);
 }
+
+#[test]
+fn agent_restart_uses_saved_launch_argv_and_preserves_agent_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let bin = base.join("bin");
+    let invocations = base.join("pi-invocations");
+    let pids = base.join("pi-pids");
+    fs::create_dir_all(&bin).unwrap();
+    let fake_pi = bin.join("pi");
+    fs::write(
+        &fake_pi,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {inv}\nprintf '%s\\n' \"$$\" >> {pids}\nexport HERDR_AGENT=pi\n{herdr} pane report-agent \"$HERDR_PANE_ID\" --source custom:restart-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r _prompt; do :; done\n",
+            inv = sh_quote(&invocations),
+            pids = sh_quote(&pids),
+            herdr = sh_quote(Path::new(env!("CARGO_BIN_EXE_herdr"))),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let started = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "worker",
+            "--kind",
+            "pi",
+            "--pane",
+            &pane_id,
+            "--timeout",
+            "10000",
+            "--",
+            "--auto-approve",
+            "--model",
+            "large",
+        ],
+    );
+    assert_eq!(started["result"]["type"], "agent_started");
+    assert_eq!(
+        started["result"]["argv"],
+        serde_json::json!(["pi", "--auto-approve", "--model", "large"])
+    );
+    assert_eq!(
+        fs::read_to_string(&invocations).unwrap_or_default(),
+        "--auto-approve --model large\n"
+    );
+
+    let pinned = run_cli_json(&socket_path, &["pane", "pin", &pane_id]);
+    assert_eq!(pinned["result"]["pane"]["pinned"], true);
+    let fetched = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+    assert_eq!(fetched["result"]["agent"]["pinned"], true);
+    let listed = run_cli_json(&socket_path, &["agent", "list"]);
+    let listed_agent = listed["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["pane_id"] == pane_id)
+        .expect("listed agent");
+    assert_eq!(listed_agent["pinned"], true);
+
+    let restarted = run_cli_json(
+        &socket_path,
+        &["agent", "restart", &pane_id, "--timeout", "10000"],
+    );
+    assert_eq!(restarted["result"]["type"], "agent_started");
+    assert_eq!(
+        restarted["result"]["argv"],
+        serde_json::json!(["pi", "--auto-approve", "--model", "large"])
+    );
+    assert_eq!(restarted["result"]["agent"]["name"], "worker");
+    assert_eq!(restarted["result"]["agent"]["pane_id"], pane_id);
+    assert_eq!(restarted["result"]["agent"]["pinned"], true);
+    assert_eq!(restarted["result"]["agent"]["interactive_ready"], true);
+    wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
+        fs::read_to_string(&invocations)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            == 2
+    });
+    assert_eq!(
+        fs::read_to_string(&invocations).unwrap_or_default(),
+        "--auto-approve --model large\n--auto-approve --model large\n"
+    );
+
+    let overridden = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "restart",
+            &pane_id,
+            "--timeout",
+            "10000",
+            "--",
+            "--auto-approve",
+            "--model",
+            "small",
+        ],
+    );
+    assert_eq!(
+        overridden["result"]["argv"],
+        serde_json::json!(["pi", "--auto-approve", "--model", "small"])
+    );
+    wait_until(Duration::from_secs(2), Duration::from_millis(25), || {
+        fs::read_to_string(&invocations)
+            .unwrap_or_default()
+            .lines()
+            .count()
+            == 3
+    });
+    assert_eq!(
+        fs::read_to_string(&invocations).unwrap_or_default(),
+        "--auto-approve --model large\n--auto-approve --model large\n--auto-approve --model small\n"
+    );
+    let recorded_pids: Vec<_> = fs::read_to_string(&pids)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(recorded_pids.len(), 3);
+    assert_eq!(
+        recorded_pids
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3
+    );
+
+    let unpinned = run_cli_json(&socket_path, &["pane", "unpin", &pane_id]);
+    assert_eq!(unpinned["result"]["pane"]["pinned"], false);
+    let fetched = run_cli_json(&socket_path, &["agent", "get", "worker"]);
+    assert_eq!(fetched["result"]["agent"]["pinned"], false);
+
+    cleanup_spawned_herdr(herdr, base);
+}
+
+#[test]
+fn vibe_launch_flags_survive_server_restart_with_native_resume() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let bin = base.join("bin");
+    let invocations = base.join("vibe-invocations");
+    fs::create_dir_all(&bin).unwrap();
+    let fake_vibe = bin.join("vibe");
+    fs::write(
+        &fake_vibe,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {inv}\nexport HERDR_AGENT=vibe\n{herdr} pane report-agent \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --state idle >/dev/null\n{herdr} pane report-agent-session \"$HERDR_PANE_ID\" --source mistral-vibe --agent vibe --seq 2 --agent-session-id session-0 --session-start-source startup >/dev/null\nwhile IFS= read -r _prompt; do :; done\n",
+            inv = sh_quote(&invocations),
+            herdr = sh_quote(Path::new(env!("CARGO_BIN_EXE_herdr"))),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_vibe, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &[
+            "workspace",
+            "create",
+            "--cwd",
+            base.to_str().unwrap(),
+            "--label",
+            "vibe-restart",
+        ],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "worker",
+            "--kind",
+            "vibe",
+            "--pane",
+            &pane_id,
+            "--timeout",
+            "8000",
+            "--",
+            "--auto-approve",
+        ],
+    );
+    assert_eq!(
+        fs::read_to_string(&invocations).unwrap_or_default(),
+        "--auto-approve\n"
+    );
+
+    assert!(run_cli(&socket_path, &["server", "stop"]).status.success());
+    let pid = herdr.child.process_id();
+    assert!(herdr.child.wait().unwrap().success());
+    unregister_spawned_herdr_pid(pid);
+    drop(herdr);
+
+    let restarted = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    assert!(
+        wait_until(Duration::from_secs(8), Duration::from_millis(50), || {
+            fs::read_to_string(&invocations)
+                .unwrap_or_default()
+                .lines()
+                .count()
+                >= 2
+        }),
+        "restored vibe should run with its saved flags: {:?}",
+        fs::read_to_string(&invocations)
+    );
+    let lines: Vec<String> = fs::read_to_string(&invocations)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines[0], "--auto-approve");
+    assert!(
+        lines[1].contains("--auto-approve") && lines[1].contains("--resume session-0"),
+        "restored vibe invocation lost flags or resume: {:?}",
+        lines[1]
+    );
+
+    cleanup_spawned_herdr(restarted, base);
+}

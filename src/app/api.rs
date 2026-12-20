@@ -222,6 +222,13 @@ impl App {
 
         let mut worktree_restore_updates = Vec::new();
         if let AppEvent::PaneDied { pane_id, .. } = &ev {
+            if let Some(remaining) = self.pending_restart_runtime_exits.get_mut(pane_id) {
+                *remaining -= 1;
+                if *remaining == 0 {
+                    self.pending_restart_runtime_exits.remove(pane_id);
+                }
+                return Vec::new();
+            }
             if self
                 .state
                 .popup_pane
@@ -1144,6 +1151,9 @@ impl App {
                 return self.handle_agent_view_clear(request.id, params);
             }
             Method::AgentStart(params) => return self.handle_agent_start(request.id, params),
+            Method::AgentRestart(params) => {
+                return self.handle_agent_restart(request.id, params);
+            }
             Method::AgentWait(_) => {
                 return responses::encode_error(
                     request.id,
@@ -1201,6 +1211,8 @@ impl App {
                 return self.handle_pane_link_activate(request.id, params);
             }
             Method::PaneRename(params) => return self.handle_pane_rename(request.id, params),
+            Method::PanePin(target) => return self.handle_pane_pin(request.id, target, true),
+            Method::PaneUnpin(target) => return self.handle_pane_pin(request.id, target, false),
             Method::PaneRead(params) => return self.handle_pane_read(request.id, params),
             Method::PaneReportAgent(params) => {
                 return self.handle_pane_report_agent(request.id, params);

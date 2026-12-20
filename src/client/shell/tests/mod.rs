@@ -195,6 +195,7 @@ fn pane_scroll_result(
             agent_status: crate::api::schema::AgentStatus::Unknown,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
+            pinned: false,
             agent_session: None,
             scroll: Some(crate::api::schema::PaneScrollInfo {
                 offset_from_bottom,

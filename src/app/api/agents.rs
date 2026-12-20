@@ -3,8 +3,8 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, PaneReadResult, ResponseResult,
+    AgentNewParams, AgentPromptParams, AgentRenameParams, AgentRestartParams, AgentSendKeysParams,
+    AgentStartParams, AgentTarget, PaneReadResult, ResponseResult,
 };
 use crate::app::App;
 
@@ -74,6 +74,19 @@ impl App {
         let (agent, argv) = match self.start_agent(params) {
             Ok(started) => started,
             Err(err) => return encode_error_body(id, self.agent_start_error_body(err)),
+        };
+
+        encode_success(id, ResponseResult::AgentStarted { agent, argv })
+    }
+
+    pub(super) fn handle_agent_restart(
+        &mut self,
+        id: String,
+        params: AgentRestartParams,
+    ) -> String {
+        let (agent, argv) = match self.restart_agent(params) {
+            Ok(started) => started,
+            Err(err) => return encode_error_body(id, self.agent_restart_error_body(err)),
         };
 
         encode_success(id, ResponseResult::AgentStarted { agent, argv })

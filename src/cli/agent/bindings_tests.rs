@@ -21,6 +21,7 @@ fn params(args: &[&str]) -> serde_json::Value {
         Operation::Prompt(params) => Method::AgentPrompt(params),
         Operation::New(params) => Method::AgentNew(params),
         Operation::Start(params) => Method::AgentStart(params),
+        Operation::Restart(params) => Method::AgentRestart(params),
         _ => panic!("expected API params"),
     };
     serde_json::to_value(Request {
@@ -180,6 +181,32 @@ fn agent_projection_raw_vectors_and_start_defaults() {
             "args": ["--resume", "vibe-session", "--model", "large", "two words"]
         })
     );
+}
+
+#[test]
+fn agent_projection_restart_maps_pane_arguments_and_timeout() {
+    assert_eq!(
+        params(&["restart", "w1:p1"]),
+        serde_json::json!({"pane_id": "w1:p1"})
+    );
+    assert_eq!(
+        params(&[
+            "restart",
+            "w1:p1",
+            "--timeout",
+            "12000",
+            "--",
+            "--model",
+            "large",
+            "two words"
+        ]),
+        serde_json::json!({
+            "pane_id": "w1:p1",
+            "timeout_ms": 12000,
+            "args": ["--model", "large", "two words"]
+        })
+    );
+    assert!(matches!(parse(&["restart"]), Err(ParseError::Clap(error)) if error.exit_code() == 2));
 }
 
 #[test]

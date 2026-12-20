@@ -3,11 +3,13 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 
 use super::{terminal_targets::TerminalTargetError, App};
-use crate::api::schema::AgentStartParams;
+use crate::api::schema::{AgentRestartParams, AgentStartParams};
 
 const DEFAULT_AGENT_START_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_AGENT_START_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const AGENT_START_SETTLE_DELAY: Duration = Duration::from_secs(3);
+const AGENT_RESTART_STOP_GRACE: Duration = Duration::from_secs(2);
+const AGENT_RESTART_KILL_GRACE: Duration = Duration::from_secs(1);
 const INVALID_AGENT_TIMEOUT_MESSAGE: &str =
     "agent start timeout must be greater than 3000ms and at most 300000ms";
 const INVALID_AGENT_NAME_MESSAGE: &str = "agent name must start with a lowercase letter and contain only lowercase letters, digits, '-' or '_' (1-32 characters)";
@@ -244,6 +246,7 @@ impl App {
             terminal.clear_agent_name();
             return Err(AgentStartError::InputFailed(err.to_string()));
         }
+        terminal.launch_argv = Some(argv.clone());
         if let Some(session) = persisted_agent_session {
             terminal.set_managed_agent_launch_session(session);
         }
@@ -254,6 +257,209 @@ impl App {
             .agent_info(ws_idx, pane_id)
             .ok_or(AgentStartError::TargetUnavailable(params.pane_id))?;
         Ok((agent, argv))
+    }
+
+    pub(super) fn restart_agent(
+        &mut self,
+        params: AgentRestartParams,
+    ) -> Result<(crate::api::schema::AgentInfo, Vec<String>), AgentRestartError> {
+        if params
+            .args
+            .iter()
+            .any(|arg| arg.chars().any(char::is_control))
+        {
+            return Err(AgentRestartError::InvalidArgument);
+        }
+        let timeout = Duration::from_millis(
+            params
+                .timeout_ms
+                .unwrap_or(DEFAULT_AGENT_START_TIMEOUT.as_millis() as u64),
+        );
+        if timeout <= AGENT_START_SETTLE_DELAY || timeout > MAX_AGENT_START_TIMEOUT {
+            return Err(AgentRestartError::InvalidTimeout);
+        }
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return Err(AgentRestartError::TargetNotFound(params.pane_id));
+        };
+        let Some(terminal_id) = self
+            .state
+            .workspaces
+            .get(ws_idx)
+            .and_then(|workspace| workspace.terminal_id(pane_id))
+            .cloned()
+        else {
+            return Err(AgentRestartError::TargetNotFound(params.pane_id));
+        };
+        let Some(terminal) = self.state.terminals.get(&terminal_id) else {
+            return Err(AgentRestartError::TargetNotFound(params.pane_id));
+        };
+        if terminal.managed_agent_launch_pending() {
+            return Err(AgentRestartError::LaunchPending);
+        }
+        let known_agent = terminal
+            .managed_agent_kind()
+            .or_else(|| terminal.effective_known_agent());
+        let saved_argv = terminal.launch_argv.clone();
+        let terminal_cwd = terminal.cwd.clone();
+        let Some(runtime) = self.terminal_runtimes.get(&terminal_id) else {
+            return Err(AgentRestartError::TargetUnavailable(params.pane_id));
+        };
+        let child_pid = runtime.child_pid();
+        let live_argv = known_agent.and_then(|agent| {
+            let job = crate::detect::foreground_job(child_pid?)?;
+            crate::detect::launch_argv_from_foreground_job(&job, agent)
+        });
+        let mut argv = saved_argv
+            .filter(|argv| !argv.is_empty())
+            .or(live_argv)
+            .or_else(|| {
+                known_agent.map(|agent| {
+                    vec![crate::detect::interactive_agent_executable(agent).to_string()]
+                })
+            })
+            .ok_or(AgentRestartError::NotAgent)?;
+        if !params.args.is_empty() {
+            let program = known_agent
+                .map(|agent| crate::detect::interactive_agent_executable(agent).to_string())
+                .or_else(|| argv.first().cloned())
+                .ok_or(AgentRestartError::NotAgent)?;
+            argv = std::iter::once(program)
+                .chain(params.args.iter().cloned())
+                .collect();
+        }
+        let kind = known_agent
+            .or_else(|| {
+                argv.first()
+                    .and_then(|program| crate::detect::parse_agent_label(program))
+            })
+            .ok_or(AgentRestartError::NotAgent)?;
+
+        let shell_pid = child_pid.filter(|pid| pane_root_is_shell(*pid));
+        if let Some(shell_pid) = shell_pid {
+            let shell_name = wait_for_shell_prompt_for_restart(shell_pid)?;
+            let command = crate::platform::interactive_shell_command(&argv, &shell_name)
+                .ok_or(AgentRestartError::InvalidArgument)?;
+            let runtime = self
+                .terminal_runtimes
+                .get(&terminal_id)
+                .ok_or_else(|| AgentRestartError::TargetUnavailable(params.pane_id.clone()))?;
+            let bytes = crate::app::api_helpers::encode_api_submission(runtime, &command);
+            runtime
+                .validate_input_submission(&bytes)
+                .map_err(|err| AgentRestartError::InputFailed(err.to_string()))?;
+            runtime
+                .try_send_bytes(Bytes::from(bytes))
+                .map_err(|err| AgentRestartError::InputFailed(err.to_string()))?;
+            let now = Instant::now();
+            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+                terminal.begin_agent_restart(
+                    kind,
+                    argv.clone(),
+                    now,
+                    AGENT_START_SETTLE_DELAY,
+                    timeout,
+                    false,
+                );
+            }
+        } else {
+            let (rows, cols) = runtime.current_size();
+            let cwd = runtime
+                .cwd()
+                .filter(|cwd| cwd.is_dir())
+                .unwrap_or(terminal_cwd);
+            let launch_env = self
+                .pane_launch_env(ws_idx, pane_id, Vec::new())
+                .ok_or_else(|| AgentRestartError::TargetUnavailable(params.pane_id.clone()))?;
+            let new_runtime = crate::terminal::TerminalRuntime::spawn_argv_command(
+                pane_id,
+                rows,
+                cols,
+                cwd,
+                &argv,
+                &launch_env,
+                crate::pane::AgentDetection::Enabled,
+                self.state.pane_scrollback_limit_bytes,
+                self.state.host_terminal_theme,
+                self.pane_host_terminal_appearance(),
+                self.event_tx.clone(),
+                self.render_notify.clone(),
+                self.render_dirty.clone(),
+            )
+            .map_err(|err| {
+                AgentRestartError::InputFailed(format!("failed to launch agent: {err}"))
+            })?;
+            if let Some(old) = self.terminal_runtimes.remove(&terminal_id) {
+                *self
+                    .pending_restart_runtime_exits
+                    .entry(pane_id)
+                    .or_insert(0) += 1;
+                old.shutdown();
+            }
+            self.terminal_runtimes
+                .insert(terminal_id.clone(), new_runtime);
+            let now = Instant::now();
+            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+                terminal.begin_agent_restart(
+                    kind,
+                    argv.clone(),
+                    now,
+                    AGENT_START_SETTLE_DELAY,
+                    timeout,
+                    true,
+                );
+            }
+        }
+
+        if let (Some(terminal), Some(runtime)) = (
+            self.state.terminals.get(&terminal_id),
+            self.terminal_runtimes.get(&terminal_id),
+        ) {
+            runtime.sync_detection_authority(terminal);
+        }
+        self.state.mark_session_dirty();
+        self.schedule_session_save();
+        self.emit_pane_updated(ws_idx, pane_id);
+        let agent = self
+            .agent_info(ws_idx, pane_id)
+            .ok_or(AgentRestartError::TargetUnavailable(params.pane_id))?;
+        Ok((agent, argv))
+    }
+
+    pub(super) fn agent_restart_error_body(
+        &self,
+        err: AgentRestartError,
+    ) -> crate::api::schema::ErrorBody {
+        match err {
+            AgentRestartError::InvalidArgument => crate::api::schema::ErrorBody {
+                code: "invalid_agent_argument".into(),
+                message: "agent arguments cannot be encoded safely for the target shell".into(),
+            },
+            AgentRestartError::InvalidTimeout => crate::api::schema::ErrorBody {
+                code: "invalid_agent_timeout".into(),
+                message: INVALID_AGENT_TIMEOUT_MESSAGE.into(),
+            },
+            AgentRestartError::TargetNotFound(target) => crate::api::schema::ErrorBody {
+                code: "agent_pane_not_found".into(),
+                message: format!("agent target pane {target} not found"),
+            },
+            AgentRestartError::TargetUnavailable(target) => crate::api::schema::ErrorBody {
+                code: "agent_pane_unavailable".into(),
+                message: format!("agent target pane {target} has no live terminal"),
+            },
+            AgentRestartError::NotAgent => crate::api::schema::ErrorBody {
+                code: "agent_not_found".into(),
+                message: "agent target pane does not currently host an agent".into(),
+            },
+            AgentRestartError::LaunchPending => crate::api::schema::ErrorBody {
+                code: "agent_launch_pending".into(),
+                message: "agent cannot restart while startup is pending".into(),
+            },
+            AgentRestartError::TerminateFailed(message)
+            | AgentRestartError::InputFailed(message) => crate::api::schema::ErrorBody {
+                code: "agent_restart_failed".into(),
+                message,
+            },
+        }
     }
 
     pub(super) fn agent_start_error_body(
@@ -418,6 +624,7 @@ impl App {
             screen_detection_skipped: terminal.full_lifecycle_hook_authority_active(),
             state_labels: pane.state_labels,
             tokens: pane.tokens,
+            pinned: pane.pinned,
             agent_session: pane.agent_session,
             workspace_id: pane.workspace_id,
             tab_id: pane.tab_id,
@@ -478,6 +685,81 @@ fn live_runtime_agent(runtime: &crate::terminal::TerminalRuntime) -> Option<crat
                 .iter()
                 .find_map(|process| crate::platform::process_agent_hint(process.pid))
         })
+}
+
+fn pane_root_is_shell(child_pid: u32) -> bool {
+    let Some(job) = crate::platform::foreground_group_leader_job(child_pid) else {
+        return false;
+    };
+    let Some(process) = job.processes.first() else {
+        return false;
+    };
+    let name = process.argv0.as_deref().unwrap_or(&process.name);
+    crate::platform::is_pane_shell_process_name(name)
+}
+
+fn wait_for_shell_prompt_for_restart(shell_pid: u32) -> Result<String, AgentRestartError> {
+    if let Some(shell_name) = crate::platform::available_pane_shell(shell_pid) {
+        return Ok(shell_name);
+    }
+    let Some(job) = crate::detect::foreground_job(shell_pid) else {
+        return Err(AgentRestartError::TerminateFailed(
+            "could not identify the running agent process".into(),
+        ));
+    };
+    let mut pids: Vec<u32> = job
+        .processes
+        .iter()
+        .map(|process| process.pid)
+        .filter(|pid| *pid != shell_pid)
+        .collect();
+    if pids.is_empty() && job.process_group_id != shell_pid {
+        pids.push(job.process_group_id);
+    }
+    if pids.is_empty() || pids.contains(&shell_pid) {
+        return Err(AgentRestartError::TerminateFailed(
+            "could not identify the running agent process".into(),
+        ));
+    }
+    crate::platform::signal_processes(&pids, crate::platform::Signal::Terminate);
+    if wait_for_shell_prompt(shell_pid, AGENT_RESTART_STOP_GRACE) {
+        if let Some(shell_name) = crate::platform::available_pane_shell(shell_pid) {
+            return Ok(shell_name);
+        }
+    }
+    crate::platform::signal_processes(&pids, crate::platform::Signal::Kill);
+    if wait_for_shell_prompt(shell_pid, AGENT_RESTART_KILL_GRACE) {
+        if let Some(shell_name) = crate::platform::available_pane_shell(shell_pid) {
+            return Ok(shell_name);
+        }
+    }
+    Err(AgentRestartError::TerminateFailed(
+        "agent process did not exit for restart".into(),
+    ))
+}
+
+fn wait_for_shell_prompt(shell_pid: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if crate::platform::available_pane_shell(shell_pid).is_some() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub(super) enum AgentRestartError {
+    InvalidArgument,
+    InvalidTimeout,
+    TargetNotFound(String),
+    TargetUnavailable(String),
+    NotAgent,
+    LaunchPending,
+    TerminateFailed(String),
+    InputFailed(String),
 }
 
 pub(super) enum AgentStartError {

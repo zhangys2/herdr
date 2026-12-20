@@ -1166,6 +1166,7 @@ mod tests {
             agent_status,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
+            pinned: false,
             agent_session: None,
             scroll: None,
             revision: 0,

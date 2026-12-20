@@ -595,6 +595,22 @@ pub(super) const LEAVES: &[Leaf] = &[
         PaneRenameProjection,
         PaneRename
     ),
+    leaf!(
+        "pin",
+        "Pin a pane",
+        "cli:pane:pin",
+        Json,
+        PaneTargetProjection,
+        PanePin
+    ),
+    leaf!(
+        "unpin",
+        "Unpin a pane",
+        "cli:pane:unpin",
+        Json,
+        PaneTargetProjection,
+        PaneUnpin
+    ),
     Leaf {
         name: "input",
         about: "Set pane input routing",

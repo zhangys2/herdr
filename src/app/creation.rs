@@ -368,6 +368,7 @@ impl App {
             agent_status: terminal_agent_status(terminal, pane.seen),
             state_labels: presentation.state_labels,
             tokens: terminal.metadata_tokens.values(),
+            pinned: terminal.pinned,
             agent_session: terminal_agent_session_info(terminal),
             scroll: None,
             revision: terminal.revision,

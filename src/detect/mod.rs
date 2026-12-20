@@ -272,6 +272,27 @@ pub fn identify_agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Ag
     identify_agent_process_in_job(job).map(|(agent, name, _)| (agent, name))
 }
 
+/// Full argv of the process in `job` that runs `expected`, when available.
+pub fn launch_argv_from_foreground_job(
+    job: &crate::platform::ForegroundJob,
+    expected: Agent,
+) -> Option<Vec<String>> {
+    let (agent, _, pid) = identify_agent_process_in_job(job)?;
+    if agent != expected {
+        return None;
+    }
+    let argv = job
+        .processes
+        .iter()
+        .find(|process| process.pid == pid)?
+        .argv
+        .clone()?;
+    if argv.is_empty() || argv.iter().any(|arg| arg.chars().any(char::is_control)) {
+        return None;
+    }
+    Some(argv)
+}
+
 /// Like [`identify_agent_in_job`], plus the pid of the process that matched.
 pub fn identify_agent_process_in_job(
     job: &crate::platform::ForegroundJob,
@@ -2330,6 +2351,31 @@ mod tests {
         assert_eq!(
             identify_agent_in_job(&job),
             Some((Agent::Codex, "codex".to_string()))
+        );
+    }
+
+    #[test]
+    fn launch_argv_from_foreground_job_requires_matching_agent_and_argv() {
+        let job = crate::platform::ForegroundJob {
+            process_group_id: 10,
+            processes: vec![crate::platform::ForegroundProcess {
+                pid: 10,
+                name: "vibe".into(),
+                argv0: Some("vibe".into()),
+                argv: Some(vec!["vibe".into(), "--auto-approve".into()]),
+                cmdline: Some("vibe --auto-approve".into()),
+            }],
+        };
+        assert_eq!(
+            launch_argv_from_foreground_job(&job, Agent::Vibe),
+            Some(vec!["vibe".into(), "--auto-approve".into()])
+        );
+        assert_eq!(launch_argv_from_foreground_job(&job, Agent::Codex), None);
+        let mut missing_argv = job.clone();
+        missing_argv.processes[0].argv = None;
+        assert_eq!(
+            launch_argv_from_foreground_job(&missing_argv, Agent::Vibe),
+            None
         );
     }
 

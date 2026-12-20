@@ -111,6 +111,12 @@ pub struct PaneSnapshot {
     pub agent_resume: Option<PaneAgentResumeSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_argv: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -349,7 +355,15 @@ fn capture_tab(
                 )
             })
             .unwrap_or_default();
-        let launch_argv = terminal.and_then(|terminal| terminal.launch_argv.clone());
+        let launch_argv = terminal.and_then(|terminal| {
+            terminal.launch_argv.clone().or_else(|| {
+                let expected = terminal.effective_known_agent()?;
+                let runtime = terminal_id.and_then(|id| terminal_runtimes.get(id))?;
+                let job = crate::detect::foreground_job(runtime.child_pid()?)?;
+                crate::detect::launch_argv_from_foreground_job(&job, expected)
+            })
+        });
+        let pinned = terminal.is_some_and(|terminal| terminal.pinned);
         let agent_session = terminal.and_then(|terminal| {
             if let Some(authority) = terminal.hook_authority.as_ref() {
                 if let Some(session_ref) = authority.session_ref.as_ref() {
@@ -388,6 +402,7 @@ fn capture_tab(
                 agent_session,
                 agent_resume,
                 launch_argv,
+                pinned,
             },
         );
     }
@@ -707,6 +722,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                pinned: false,
             },
         );
         panes.insert(
@@ -719,6 +735,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                pinned: false,
             },
         );
 
@@ -1393,6 +1410,35 @@ mod tests {
     }
 
     #[test]
+    fn capture_persists_pinned_and_launch_argv_across_snapshot_round_trip() {
+        let mut state = state_with_workspaces(&["pinned"]);
+        let root = state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = state.workspaces[0].tabs[0].panes[&root]
+            .attached_terminal_id
+            .clone();
+        let terminal = state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_pinned(true);
+        terminal.launch_argv = Some(vec!["vibe".into(), "--auto-approve".into()]);
+
+        let snapshot = capture_from_state(&state);
+        let pane = &snapshot.workspaces[0].tabs[0].panes[&root.raw()];
+        assert!(pane.pinned);
+        assert_eq!(
+            pane.launch_argv.as_deref(),
+            Some(&["vibe".to_string(), "--auto-approve".to_string()][..])
+        );
+
+        let restored = parse_snapshot(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        let restored_pane = &restored.workspaces[0].tabs[0].panes[&root.raw()];
+        assert!(restored_pane.pinned);
+        assert_eq!(restored_pane.launch_argv, pane.launch_argv);
+
+        let legacy: PaneSnapshot = serde_json::from_str(r#"{"cwd":"/tmp"}"#).unwrap();
+        assert!(!legacy.pinned);
+        assert_eq!(legacy.launch_argv, None);
+    }
+
+    #[test]
     fn snapshot_parsing_preserves_missing_cwd() {
         let mut panes = HashMap::new();
         panes.insert(
@@ -1405,6 +1451,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                pinned: false,
             },
         );
         panes.insert(
@@ -1419,6 +1466,7 @@ mod tests {
                 agent_session: None,
                 agent_resume: None,
                 launch_argv: None,
+                pinned: false,
             },
         );
 

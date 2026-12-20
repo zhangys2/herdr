@@ -712,6 +712,7 @@ mod tests {
             agent_status: AgentStatus::Unknown,
             state_labels: HashMap::new(),
             tokens: HashMap::new(),
+            pinned: false,
             agent_session: None,
             scroll,
             revision: 0,

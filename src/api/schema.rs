@@ -88,6 +88,7 @@ operations::define_operations! {
     AgentViewClear(AgentViewClearParams) => "agent.view.clear", true, false;
     AgentFocus(AgentTarget) => "agent.focus", true, false;
     AgentStart(AgentStartParams) => "agent.start", true, false;
+    AgentRestart(AgentRestartParams) => "agent.restart", true, false;
     AgentPrompt(AgentPromptParams) => "agent.prompt", true, false;
     AgentNew(AgentNewParams) => "agent.new", true, false;
     AgentWait(AgentWaitParams) => "agent.wait", false, false;
@@ -118,6 +119,8 @@ operations::define_operations! {
     PaneLinkActivate(PaneLinkActivateParams) => "pane.link.activate", false, true;
     PaneLinkResolve(PaneLinkActivateParams) => "pane.link.resolve", false, true;
     PaneRename(PaneRenameParams) => "pane.rename", true, true;
+    PanePin(PaneTarget) => "pane.pin", true, false;
+    PaneUnpin(PaneTarget) => "pane.unpin", true, false;
     PaneSendText(PaneSendTextParams) => "pane.send_text", false, false;
     PaneSendKeys(PaneSendKeysParams) => "pane.send_keys", false, false;
     PaneSendInput(PaneSendInputParams) => "pane.send_input", false, false;
