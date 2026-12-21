@@ -51,6 +51,28 @@ impl ReportedAgentResume {
             ),
         }
     }
+
+    pub(crate) fn merge_for_restart(&self, launch: &mut Vec<String>) -> Option<Vec<String>> {
+        let (program, args) = self.argv.split_first()?;
+        if !same_program(launch.first()?, program) {
+            return None;
+        }
+        // Report-only agents can declare the conventional selector without a
+        // native session plan. Other reported flags may be ordinary launch flags.
+        if session_option(args, "--resume").is_some() {
+            strip_session_option(launch, "--resume", false);
+        }
+        let mut merged = launch.clone();
+        let end = 1 + option_args_end(&merged[1..]);
+        if !args.is_empty()
+            && !merged[1..end]
+                .windows(args.len())
+                .any(|window| window == args)
+        {
+            merged.splice(end..end, args.iter().cloned());
+        }
+        Some(merged)
+    }
 }
 
 fn same_program(saved: &str, resume: &str) -> bool {
@@ -63,6 +85,12 @@ fn same_program(saved: &str, resume: &str) -> bool {
             .to_ascii_lowercase()
     };
     !saved.is_empty() && program_name(saved) == program_name(resume)
+}
+
+fn option_args_end(args: &[String]) -> usize {
+    args.iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len())
 }
 
 /// Combine a saved launch command with the resume command for the same
@@ -79,10 +107,7 @@ pub fn merge_launch_argv(saved: &[String], resume: &[String]) -> Option<Vec<Stri
             let range = vibe_resume_option(saved_args)
                 .map(|(range, _)| range)
                 .unwrap_or_else(|| {
-                    let end = saved_args
-                        .iter()
-                        .position(|arg| arg == "--")
-                        .unwrap_or(saved_args.len());
+                    let end = option_args_end(saved_args);
                     end..end
                 });
             let mut merged = saved.to_vec();
@@ -93,6 +118,8 @@ pub fn merge_launch_argv(saved: &[String], resume: &[String]) -> Option<Vec<Stri
     if resume_args.is_empty() {
         return Some(saved.to_vec());
     }
+    let end = option_args_end(saved_args);
+    let saved_args = &saved_args[..end];
     if saved_args
         .windows(resume_args.len())
         .any(|window| window == resume_args)
@@ -121,7 +148,7 @@ pub fn merge_launch_argv(saved: &[String], resume: &[String]) -> Option<Vec<Stri
         return Some(saved.to_vec());
     }
     let mut merged = saved.to_vec();
-    merged.extend(resume_args.iter().cloned());
+    merged.splice(end + 1..end + 1, resume_args.iter().cloned());
     Some(merged)
 }
 
@@ -245,7 +272,12 @@ fn session_option<'a>(
                     id.map(String::as_str),
                 ))
             } else {
-                let id = arg.strip_prefix(flag)?.strip_prefix('=')?;
+                let rest = arg.strip_prefix(flag)?;
+                let id = if flag.starts_with("--") {
+                    rest.strip_prefix('=')?
+                } else {
+                    rest.strip_prefix('=').unwrap_or(rest)
+                };
                 Some((index..index + 1, (!id.starts_with('-')).then_some(id)))
             }
         })
@@ -269,10 +301,7 @@ pub(crate) fn strip_launch_session_args(agent: crate::detect::Agent, argv: &mut 
         Antigravity | Letta => "--conversation",
         Mastracode => "--thread",
         Codex => {
-            let end = argv
-                .iter()
-                .position(|arg| arg == "--")
-                .unwrap_or(argv.len());
+            let end = 1 + option_args_end(&argv[1..]);
             if argv.get(1).is_some_and(|arg| arg == "resume") {
                 let has_id = argv.get(2).is_some_and(|arg| !arg.starts_with('-'));
                 argv.drain(1..2 + usize::from(has_id));
@@ -283,8 +312,15 @@ pub(crate) fn strip_launch_session_args(agent: crate::detect::Agent, argv: &mut 
         }
         _ => return,
     };
+    strip_session_option(argv, flag, agent == Letta);
+    if agent == Omp {
+        strip_session_option(argv, "-r", false);
+    }
+}
+
+fn strip_session_option(argv: &mut Vec<String>, flag: &str, strip_letta_agent: bool) {
     while let Some((mut range, value)) = session_option(&argv[1..], flag) {
-        if agent == Letta
+        if strip_letta_agent
             && value == Some("default")
             && argv.get(range.end + 1).is_some_and(|arg| arg == "--agent")
             && argv
@@ -321,10 +357,7 @@ pub(crate) fn merge_native_restart_argv(
         return resume;
     }
     let mut argv = launch.to_vec();
-    let end = argv
-        .iter()
-        .position(|arg| arg == "--")
-        .unwrap_or(argv.len());
+    let end = 1 + option_args_end(&argv[1..]);
     argv.splice(end..end, resume.into_iter().skip(1));
     argv
 }
@@ -1215,6 +1248,28 @@ mod tests {
             ),
             argv(&["vibe", "--yolo", "--resume", "current", "--", "--resume", "literal"])
         );
+    }
+
+    #[test]
+    fn omp_restart_strips_short_resume_forms_only_before_separator() {
+        for stale in [&["-r", "old"][..], &["-r=old"], &["-rold"]] {
+            let mut launch = argv(&["omp", "--yolo"]);
+            launch.extend(stale.iter().map(|arg| arg.to_string()));
+            launch.extend(argv(&["--", "-r", "literal", "-r=literal", "-rliteral"]));
+            strip_launch_session_args(crate::detect::Agent::Omp, &mut launch);
+            assert_eq!(
+                launch,
+                argv(&[
+                    "omp",
+                    "--yolo",
+                    "--",
+                    "-r",
+                    "literal",
+                    "-r=literal",
+                    "-rliteral"
+                ])
+            );
+        }
     }
 
     #[test]

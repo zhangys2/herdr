@@ -348,7 +348,7 @@ herdr agent explain --file PATH --agent LABEL [--json|--verbose]
 
 成功的 start 只有在预期智能体占用同一终端并可接受交互输入后才返回。如果启动期间检测到 `blocked`,命令会立即返回 `agent_not_ready`。如果智能体进程在变为可交互之前退出,命令会返回 `agent_start_failed`。该名称仍可用于 `agent read` 和 `agent send-keys`,检测变为 `idle` 后即可用于发送提示。默认启动超时是 30000 毫秒;显式值必须大于 3000 且不超过 300000。
 
-`agent restart` 会停止窗格中的智能体,并再次启动其保存的启动命令,保留 `--auto-approve` 这类标志。`--` 之后的参数会替换已保存的参数。成功时的就绪等待和超时规则与 `agent start` 相同。Herdr 会随窗格持久化 `launch_argv`,因此之后的重启(包括服务器重启之后)可以复用这些标志。
+`agent restart` 会停止窗格中的智能体,然后使用 `--auto-approve` 等已保存的标志重新启动。如果没有在 `--` 之后提供参数且有可用的恢复信息,Herdr 会恢复当前会话,而不是使用启动选项中过时的会话选择参数。如果上报的恢复命令指定了另一个程序,Herdr 会保留已保存的命令和标志,而不执行上报的命令。`--` 之后的参数会替换已保存的参数,并按原样传递。就绪等待和超时规则与 `agent start` 相同。
 
 `agent prompt` 遵循当前的 bracketed paste 模式，即使智能体处于 working，也会将文本和延迟的 Enter 作为一次有序提交写入。不带 `--wait` 时，成功只确认写入完成，不代表轮次已经开始。在 Windows 上，Codex 在 Enter 前会收到粘贴边界，因此提交不依赖提示大小；调用方的超时包含提交时间。如果智能体已经是 `blocked`,它不会发送输入,而是返回 `agent_blocked`。使用 `--wait` 时,从其他非 working 状态接受的提示必须在提交后的最多五秒内产生可观察的 `working` 或 `blocked` 状态，否则 Herdr 返回 `agent_prompt_stalled`；如果调用方的超时先到期，则返回普通的 `timeout` 错误。这可防止无关的 `idle`、`done` 或会话变化错误地完成等待。观察到活动后，它会等待请求的第一个稳定状态。它不会跟踪单独的轮次。如果智能体已经处于 working，当前轮次的完成可能满足等待。`--until` 用于缩小匹配状态，不带 `--wait` 时会被拒绝。独立的 `agent wait` 在当前状态匹配时立即返回。两者默认匹配 `idle`、`done` 或 `blocked`；需要 `unknown` 或 `exited` 时请明确使用 `--until unknown` 或 `--until exited`。如果等待期间智能体退出且未请求 `exited`,等待会返回 `agent_not_running`。
 
