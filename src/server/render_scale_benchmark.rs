@@ -125,6 +125,46 @@ fn history() -> String {
     (0..2_000).map(|line| format!("line-{line}\r\n")).collect()
 }
 
+/// Reported model + context percentage through the production metadata path,
+/// behind the sidebar `model`/`context_pct` tokens. Callers seed the detected
+/// agent first; the report carries the matching agent label.
+fn seed_reported_telemetry(app: &mut App) {
+    app.state.ensure_test_terminals();
+    for terminal in app.state.terminals.values_mut() {
+        terminal.set_agent_metadata(crate::terminal::AgentMetadataReport {
+            source: "bench:telemetry".into(),
+            agent_label: Some("pi".into()),
+            applies_to_source: None,
+            title: None,
+            display_agent: None,
+            state_labels: Default::default(),
+            telemetry: crate::api::schema::AgentTelemetry {
+                approval_mode: None,
+                model: Some("opus".into()),
+                context_pct: Some(72),
+            },
+            clear_title: false,
+            clear_telemetry: false,
+            clear_display_agent: false,
+            clear_state_labels: false,
+            ttl: None,
+            seq: None,
+        });
+    }
+}
+
+fn frame_text(frame: &crate::protocol::FrameData) -> String {
+    let width = frame.width.max(1) as usize;
+    let mut text = String::with_capacity(frame.cells.len() + frame.height as usize);
+    for (index, cell) in frame.cells.iter().enumerate() {
+        text.push_str(&cell.symbol);
+        if index % width == width - 1 {
+            text.push('\n');
+        }
+    }
+    text
+}
+
 fn runtime(history: &str) -> TerminalRuntime {
     TerminalRuntime::test_with_scrollback_bytes(COLS, ROWS, 1024 * 1024, history.as_bytes())
 }
@@ -233,6 +273,7 @@ fn profile_snapshot_encoding(
     count: usize,
     client_count: usize,
     hidden_output: bool,
+    telemetry: bool,
 ) -> (StageStats, StageStats) {
     let mut pipeline = RenderPipeline::new(build(count));
     pipeline.app.state.ensure_test_terminals();
@@ -243,6 +284,20 @@ fn profile_snapshot_encoding(
         );
         terminal.last_agent_state_change_seq = Some(1);
         terminal.last_agent_completion_seq = Some(1);
+    }
+    if telemetry {
+        seed_reported_telemetry(&mut pipeline.app);
+        let (template, _) = super::client_shell::snapshot_with_completions(
+            &pipeline.app,
+            "bench-boot",
+            1,
+            None,
+            None,
+        );
+        assert!(!template.agents.is_empty());
+        assert!(template.agents.iter().all(|agent| {
+            agent.model.as_deref() == Some("opus") && agent.context_pct == Some(72)
+        }));
     }
     let run = || {
         if hidden_output {
@@ -308,7 +363,7 @@ fn print_snapshot_encoding_profiles(label: &str, build: fn(usize) -> Vec<Workspa
                     continue;
                 }
                 let (construction, stats) =
-                    profile_snapshot_encoding(build, count, client_count, hidden_output);
+                    profile_snapshot_encoding(build, count, client_count, hidden_output, false);
                 println!(
                     "  {count:>10}  {client_count:>7}  {hidden_output:>13}  {:>15}  {:>9}  {:>6}  {:>6}",
                     construction.median_us, stats.median_us, stats.p95_us, stats.max_us
@@ -357,6 +412,78 @@ fn print_token_rule_profiles() {
                 if conditional { 16 } else { 0 }
             );
             print_stage("client shell composition", &rows, |stats| stats.client);
+        }
+    }
+}
+
+fn print_telemetry_token_profiles() {
+    // Fixed 120x40 geometry, both telemetry tokens enabled, real reported
+    // telemetry on every agent row.
+    let config: Config = toml::from_str(
+        "[ui.sidebar.agents]\nrows = [[{ token = 'model' }, { token = 'context_pct' }]]",
+    )
+    .unwrap();
+    for (label, build) in [
+        ("background", workspaces as fn(usize) -> Vec<Workspace>),
+        ("active", active_panes),
+    ] {
+        let rows = CARDINALITIES.map(|count| {
+            let mut pipeline = RenderPipeline::with_config(build(count), &config);
+            pipeline.app.state.ensure_test_terminals();
+            for terminal in pipeline.app.state.terminals.values_mut() {
+                terminal.set_detected_state(
+                    Some(crate::detect::Agent::Pi),
+                    crate::detect::AgentState::Idle,
+                );
+            }
+            seed_reported_telemetry(&mut pipeline.app);
+            pipeline
+                .client
+                .set_snapshot(Box::new(super::client_shell::snapshot(
+                    &pipeline.app,
+                    "bench-boot",
+                    1,
+                    None,
+                    None,
+                )));
+            // Prove the workload renders both tokens before profiling.
+            pipeline.render_once();
+            let composed = pipeline
+                .client
+                .compose(COLS, ROWS)
+                .expect("benchmark pipeline should compose a complete frame");
+            let text = frame_text(&composed);
+            assert!(
+                text.contains("opus") && text.contains("72%"),
+                "telemetry tokens should render at cardinality {count}"
+            );
+            (count, profile_pipeline(pipeline))
+        });
+        println!("telemetry tokens {label}: populated agent rows, tokens=model+context_pct");
+        print_stage("server pane surface", &rows, |stats| stats.server);
+        print_stage("client shell composition", &rows, |stats| stats.client);
+        print_stage("combined pipeline", &rows, |stats| stats.total);
+    }
+}
+
+fn print_telemetry_snapshot_encoding_profiles() {
+    println!(
+        "telemetry-populated agent snapshots + completions + JSON framing (tokens=model+context_pct)"
+    );
+    println!("       layout      panes  clients  construction_us  median_us  p95_us  max_us");
+    for (label, build) in [
+        ("background", workspaces as fn(usize) -> Vec<Workspace>),
+        ("active", active_panes),
+    ] {
+        for count in CARDINALITIES {
+            for client_count in [1, 2] {
+                let (construction, stats) =
+                    profile_snapshot_encoding(build, count, client_count, false, true);
+                println!(
+                    "  {label:<10}  {count:>5}  {client_count:>7}  {:>15}  {:>9}  {:>6}  {:>6}",
+                    construction.median_us, stats.median_us, stats.p95_us, stats.max_us
+                );
+            }
         }
     }
 }
@@ -611,6 +738,8 @@ async fn render_scale_profile() {
     print_profiles("active panes (one workspace)", active_panes);
     print_snapshot_encoding_profiles("active panes", active_panes);
     print_token_rule_profiles();
+    print_telemetry_token_profiles();
+    print_telemetry_snapshot_encoding_profiles();
     print_surface_reuse_profiles();
     print_surface_damage_profiles();
 }
