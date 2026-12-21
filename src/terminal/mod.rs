@@ -14,3 +14,10 @@ pub use state::{
     TerminalStateMutation,
 };
 pub(crate) use title::stripped_terminal_title;
+
+pub(crate) fn valid_agent_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some('a'..='z'))
+        && name.len() <= 32
+        && chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_'))
+}
