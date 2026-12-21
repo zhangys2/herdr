@@ -138,7 +138,16 @@ herdr agent rename w1:p1 reviewer
 herdr agent rename reviewer --clear
 ```
 
-Targets accept a unique live agent name or the pane ID that currently hosts the agent. Terminal IDs and bare agent-kind labels are not accepted.
+`agent rename` names the current agent. To route to whichever agent is in a pane, give the pane its own name:
+
+```bash
+herdr agent pane-name w1:p1 coord
+herdr agent get coord
+herdr agent prompt coord "Review the latest changes"
+herdr agent pane-name coord --clear
+```
+
+You can set a pane name before starting an agent. The name survives agent exit, a switch to another kind, server restart, and live handoff. It does not change the pane's display label. `agent list` and `agent get` show it as `pane_name`, even between agents. If the current agent also has a temporary name, both names resolve to the same pane. Neither can be used by a different pane.
 
 ## Custom status labels
 

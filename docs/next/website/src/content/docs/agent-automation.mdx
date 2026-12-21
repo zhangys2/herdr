@@ -35,9 +35,9 @@ Use pane commands for shells, tests, servers, CI watchers, and other ordinary te
 
 ## Agent identity and launch
 
-A pane ID such as `w1:p2` identifies the terminal location. An agent name such as `reviewer` is a convenient alias for the current agent in that pane. Names must match `[a-z][a-z0-9_-]{0,31}` and be unique among live agents. The alias is cleared when that agent exits, is released, or is replaced; it does not permanently rename the pane.
+A pane ID such as `w1:p2` identifies the terminal location. `agent start` and `agent rename` give the current agent a temporary name that is cleared on exit, release, or replacement. Use `herdr agent pane-name w1:p2 reviewer` to route to that pane's agent across launches and server restarts.
 
-Agent commands accept either a unique live name or the pane ID that currently hosts the agent.
+Agent commands accept temporary names, durable pane names, and public pane IDs. Both kinds of name must match `[a-z][a-z0-9_-]{0,31}` and cannot be shared by different panes.
 
 An available shell pane is at its interactive shell prompt: the shell itself owns the foreground, with no foreground command, editor, or agent running. Return the pane to its prompt before calling `agent start`.
 
@@ -49,11 +49,11 @@ Successful `agent start` returns only after Herdr detects the expected agent in 
 herdr agent start reviewer --kind codex --pane "$review_pane" -- -m gpt-5.4
 ```
 
-Agents launched manually are detected automatically and can be addressed by pane ID. Give one a name when a stable human-readable target is useful:
+Agents launched manually are detected automatically. Give the pane a name for a stable, human-readable target:
 
 ```bash
-herdr agent get w1:p2
-herdr agent rename w1:p2 reviewer
+herdr agent pane-name w1:p2 reviewer
+herdr agent get reviewer
 ```
 
 ## Choose the control surface

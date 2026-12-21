@@ -57,6 +57,10 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Read(params) => agent_read(params),
         Operation::SendKeys(params) => agent_send_keys(params),
         Operation::Rename(params) => agent_rename(params),
+        Operation::PaneName(params) => super::print_response(&super::send_request(&Request {
+            id: "cli:agent:pane-name".into(),
+            method: Method::AgentPaneName(params),
+        })?),
         Operation::Wait(params) => agent_wait(params),
         Operation::Prompt(params) => agent_prompt(params),
         Operation::Start(params) => agent_start(params),

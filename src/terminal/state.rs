@@ -149,6 +149,7 @@ pub struct TerminalState {
     reported_resume_revision: u64,
     pub terminal_title: Option<String>,
     pub manual_label: Option<String>,
+    pub pane_name: Option<String>,
     pub agent_name: Option<String>,
     agent_name_owner: Option<AgentNameOwner>,
     managed_agent: Option<ManagedAgent>,
@@ -199,6 +200,7 @@ impl TerminalState {
             reported_resume_revision: 0,
             terminal_title: None,
             manual_label: None,
+            pane_name: None,
             agent_name: None,
             agent_name_owner: None,
             managed_agent: None,
@@ -2821,6 +2823,10 @@ impl TerminalState {
 
     pub fn is_agent_terminal(&self) -> bool {
         self.agent_name.is_some() || self.effective_agent_label().is_some()
+    }
+
+    pub fn matches_agent_name(&self, name: &str) -> bool {
+        self.agent_name.as_deref() == Some(name) || self.pane_name.as_deref() == Some(name)
     }
 
     pub fn agent_exited(&self) -> bool {
@@ -6701,6 +6707,59 @@ mod tests {
             "the name must still resolve once the agent is observed alive again"
         );
         assert_eq!(terminal.detected_agent, Some(Agent::Pi));
+    }
+
+    #[test]
+    fn pane_name_survives_confirmed_exit_and_relaunch() {
+        let now = Instant::now();
+        let mut terminal = test_terminal();
+        terminal.pane_name = Some("coord".into());
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+        terminal.set_agent_name("run-one".into());
+
+        for (agent, exited, observed_at) in [
+            (Some(Agent::Pi), true, now),
+            (None, false, now + Duration::from_millis(1)),
+        ] {
+            terminal.set_detected_state_with_screen_signals_at(
+                agent,
+                AgentState::Unknown,
+                false,
+                None,
+                false,
+                exited,
+                observed_at,
+            );
+        }
+        assert!(terminal.agent_exited());
+        assert!(!terminal.is_agent_terminal());
+        assert!(!terminal.matches_agent_name("run-one"));
+        assert!(terminal.matches_agent_name("coord"));
+
+        terminal.clear_agent_runtime_identity_after_respawn();
+        terminal.set_detected_agent_process_at(
+            Agent::Pi,
+            None,
+            Default::default(),
+            now + Duration::from_millis(2),
+        );
+        assert!(!terminal.agent_exited());
+        assert!(terminal.is_agent_terminal());
+        assert!(terminal.matches_agent_name("coord"));
+    }
+
+    #[test]
+    fn pane_name_survives_agent_kind_change() {
+        let mut terminal = test_terminal();
+        terminal.pane_name = Some("coord".into());
+        terminal.set_detected_state(Some(Agent::Antigravity), AgentState::Working);
+        terminal.set_agent_name("agy-run".into());
+
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Claude));
+        assert!(!terminal.matches_agent_name("agy-run"));
+        assert!(terminal.matches_agent_name("coord"));
     }
 
     #[test]

@@ -102,6 +102,8 @@ pub struct PaneSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_agent_kind: Option<String>,
@@ -344,6 +346,7 @@ fn capture_tab(
             .or_else(|| terminal.map(|terminal| terminal.cwd.clone()))
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
         let label = terminal.and_then(|terminal| terminal.manual_label.clone());
+        let pane_name = terminal.and_then(|terminal| terminal.pane_name.clone());
         let (agent_name, managed_agent_kind) = terminal
             .filter(|terminal| !terminal.managed_agent_launch_pending())
             .map(|terminal| {
@@ -397,6 +400,7 @@ fn capture_tab(
             PaneSnapshot {
                 cwd,
                 label,
+                pane_name,
                 agent_name,
                 managed_agent_kind,
                 agent_session,
@@ -717,6 +721,7 @@ mod tests {
             PaneSnapshot {
                 cwd: PathBuf::from("/home/can/Projects/herdr"),
                 label: None,
+                pane_name: None,
                 agent_name: None,
                 managed_agent_kind: None,
                 agent_session: None,
@@ -730,6 +735,7 @@ mod tests {
             PaneSnapshot {
                 cwd: PathBuf::from("/home/can/Projects/website"),
                 label: Some("website".into()),
+                pane_name: None,
                 agent_name: None,
                 managed_agent_kind: None,
                 agent_session: None,
@@ -1446,6 +1452,7 @@ mod tests {
             PaneSnapshot {
                 cwd: PathBuf::from("/tmp/this-directory-does-not-exist-for-herdr-test"),
                 label: None,
+                pane_name: None,
                 agent_name: None,
                 managed_agent_kind: None,
                 agent_session: None,
@@ -1461,6 +1468,7 @@ mod tests {
                     .map(PathBuf::from)
                     .unwrap_or_else(|_| PathBuf::from("/tmp")),
                 label: None,
+                pane_name: None,
                 agent_name: None,
                 managed_agent_kind: None,
                 agent_session: None,

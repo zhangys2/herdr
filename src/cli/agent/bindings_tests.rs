@@ -17,6 +17,7 @@ fn params(args: &[&str]) -> serde_json::Value {
         Operation::Read(params) => Method::AgentRead(params),
         Operation::SendKeys(params) => Method::AgentSendKeys(params),
         Operation::Rename(params) => Method::AgentRename(params),
+        Operation::PaneName(params) => Method::AgentPaneName(params),
         Operation::Wait(params) => Method::AgentWait(params),
         Operation::Prompt(params) => Method::AgentPrompt(params),
         Operation::New(params) => Method::AgentNew(params),
@@ -30,6 +31,20 @@ fn params(args: &[&str]) -> serde_json::Value {
     })
     .unwrap()["params"]
         .clone()
+}
+
+#[test]
+fn pane_name_requires_exactly_one_of_name_or_clear() {
+    assert_eq!(
+        params(&["pane-name", "w1:p1", "coord"]),
+        serde_json::json!({"target":"w1:p1", "name":"coord"})
+    );
+    assert_eq!(
+        params(&["pane-name", "coord", "--clear"]),
+        serde_json::json!({"target":"coord"})
+    );
+    assert!(parse(&["pane-name", "coord"]).is_err());
+    assert!(parse(&["pane-name", "coord", "new", "--clear"]).is_err());
 }
 
 #[test]

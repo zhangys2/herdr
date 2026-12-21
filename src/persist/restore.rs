@@ -280,6 +280,7 @@ fn restore_with_imports_and_failures(
     let mut terminals = HashMap::new();
     let mut terminal_runtimes = HashMap::new();
     let mut resumed_agent_sessions = HashSet::new();
+    let mut restored_names = HashSet::new();
     let mut failed_imports = 0;
     for (idx, ws_snap) in snapshot.workspaces.iter().enumerate() {
         let runtime_context = RestoreRuntimeContext {
@@ -301,7 +302,21 @@ fn restore_with_imports_and_failures(
         );
         failed_imports += workspace_failed_imports;
         if let Some((workspace, restored_terminals, restored_runtimes)) = restored {
-            for terminal in restored_terminals {
+            for mut terminal in restored_terminals {
+                if let Some(name) = &terminal.pane_name {
+                    if !restored_names.insert(name.clone()) {
+                        warn!(%name, "ignoring duplicate saved pane name");
+                        terminal.pane_name = None;
+                    }
+                }
+                if let Some(name) = &terminal.agent_name {
+                    if terminal.pane_name.as_ref() != Some(name)
+                        && !restored_names.insert(name.clone())
+                    {
+                        warn!(%name, "ignoring duplicate saved agent name");
+                        terminal.clear_agent_name();
+                    }
+                }
                 terminals.insert(terminal.id.clone(), terminal);
             }
             terminal_runtimes.extend(restored_runtimes);
@@ -450,6 +465,7 @@ fn unavailable_restored_terminal(
     terminal.restore_error = Some(reason);
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
+        terminal.pane_name = pane.pane_name.clone();
         if let Some(argv) = pane.launch_argv.clone() {
             terminal.set_launch_argv(argv);
         }
@@ -536,6 +552,7 @@ fn restore_tab(
         }
 
         let saved_label = saved_pane.and_then(|p| p.label.clone());
+        let saved_pane_name = saved_pane.and_then(|p| p.pane_name.clone());
         let saved_agent_name = saved_pane.and_then(|p| p.agent_name.clone());
         let saved_managed_agent = saved_pane
             .and_then(|pane| pane.managed_agent_kind.as_deref())
@@ -628,6 +645,7 @@ fn restore_tab(
             let terminal_id = TerminalId::alloc();
             let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone())
                 .with_pending_agent_resume_plan(plan);
+            terminal.pane_name = saved_pane_name;
             terminal.pinned = saved_pinned;
             if let Some(argv) = restored_launch_argv.clone() {
                 terminal = terminal.with_launch_argv(argv);
@@ -756,6 +774,7 @@ fn restore_tab(
             Ok(runtime) => {
                 let terminal_id = TerminalId::alloc();
                 let mut terminal = TerminalState::new(terminal_id.clone(), cwd.clone());
+                terminal.pane_name = saved_pane_name;
                 terminal.pinned = saved_pinned;
                 if let Some(argv) = restored_launch_argv {
                     let respawn_shell = was_imported || startup.restore_plan.is_none();
@@ -1620,6 +1639,7 @@ mod tests {
                         super::super::snapshot::PaneSnapshot {
                             cwd,
                             label: Some("reviewer".into()),
+                            pane_name: None,
                             agent_name: Some("reviewer".into()),
                             managed_agent_kind: Some("opencode".into()),
                             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
@@ -1708,6 +1728,7 @@ mod tests {
                             super::super::snapshot::PaneSnapshot {
                                 cwd: cwd.clone(),
                                 label: None,
+                                pane_name: None,
                                 agent_name: None,
                                 managed_agent_kind: None,
                                 agent_session: None,
@@ -1721,6 +1742,7 @@ mod tests {
                             super::super::snapshot::PaneSnapshot {
                                 cwd: cwd.clone(),
                                 label: None,
+                                pane_name: None,
                                 agent_name: None,
                                 managed_agent_kind: None,
                                 agent_session: None,
@@ -1776,6 +1798,7 @@ mod tests {
                 super::super::snapshot::PaneSnapshot {
                     cwd: cwd.clone(),
                     label: None,
+                    pane_name: None,
                     agent_name: None,
                     managed_agent_kind: None,
                     agent_session: None,
@@ -1788,6 +1811,7 @@ mod tests {
         let final_pane = super::super::snapshot::PaneSnapshot {
             cwd: cwd.clone(),
             label: Some("planner".into()),
+            pane_name: None,
             agent_name: Some("planner".into()),
             managed_agent_kind: None,
             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
@@ -1941,6 +1965,7 @@ mod tests {
                         super::super::snapshot::PaneSnapshot {
                             cwd,
                             label: None,
+                            pane_name: None,
                             agent_name: None,
                             managed_agent_kind: None,
                             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
@@ -2024,6 +2049,89 @@ mod tests {
         );
     }
 
+    fn pane_name_test_app() -> crate::app::App {
+        let (_, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn cold_restore_routes_pane_name_after_the_agent_is_replaced() {
+        let mut app = pane_name_test_app();
+        app.state.workspaces = vec![Workspace::test_new("coord"), Workspace::test_new("other")];
+        app.state.ensure_test_terminals();
+        for terminal in app.state.terminals.values_mut() {
+            terminal.cwd = std::env::current_dir().unwrap();
+        }
+        let pane = app.state.workspaces[0].tabs[0].root_pane;
+        let original_pane_id = app.public_pane_id(0, pane).unwrap();
+        let terminal_id = app.state.workspaces[0].terminal_id(pane).unwrap();
+        let terminal = app.state.terminals.get_mut(terminal_id).unwrap();
+        terminal.set_detected_state(Some(crate::detect::Agent::Antigravity), AgentState::Working);
+        terminal.set_agent_name("old-run".into());
+        terminal.pane_name = Some("coord".into());
+
+        let snapshot = crate::persist::capture(
+            &app.state.workspaces,
+            &app.state.terminals,
+            &app.terminal_runtimes,
+            Some(0),
+            0,
+        );
+        let bytes = serde_json::to_string(&snapshot).unwrap();
+        let mut loaded = super::super::snapshot::parse_snapshot(&bytes).unwrap();
+        // An edited snapshot cannot assign the same name to a second pane.
+        loaded.workspaces[1].tabs[0]
+            .panes
+            .values_mut()
+            .next()
+            .unwrap()
+            .pane_name = Some("coord".into());
+        let (workspaces, terminals, runtimes) = restore(
+            &loaded,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            app.event_tx.clone(),
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+        app.state.workspaces = workspaces;
+        app.state.terminals = terminals;
+        app.terminal_runtimes = runtimes.into();
+        app.state.active = Some(0);
+
+        let found = app.resolve_agent_target("coord").unwrap();
+        assert_eq!(found.ws_idx, 0);
+        assert_eq!(
+            app.public_pane_id(0, found.pane_id).unwrap(),
+            original_pane_id
+        );
+        assert!(app.resolve_agent_target("old-run").is_err());
+        let terminal = app
+            .state
+            .terminals
+            .get_mut(found.terminal_id.as_str())
+            .unwrap();
+        assert!(!terminal.is_agent_terminal());
+        terminal.set_detected_state(Some(crate::detect::Agent::Claude), AgentState::Idle);
+        assert_eq!(app.resolve_agent_target("coord").unwrap(), found);
+        assert_eq!(
+            app.state.terminals[found.terminal_id.as_str()].effective_known_agent(),
+            Some(crate::detect::Agent::Claude)
+        );
+        app.state.assert_invariants_for_test();
+    }
+
     #[tokio::test]
     #[cfg(unix)]
     async fn live_handoff_preserves_hook_status_until_next_report() {
@@ -2070,8 +2178,10 @@ mod tests {
                 Some(1),
             );
             assert_eq!(terminal.state, state_before_handoff);
+            terminal.pane_name = Some("coord".into());
             let runtimes = crate::terminal::TerminalRuntimeRegistry::from(runtimes);
             let snapshot = crate::persist::capture(&workspaces, &terminals, &runtimes, Some(0), 0);
+            let snapshot = serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
             let pane_id = workspaces[0].tabs[0].panes.keys().next().copied().unwrap();
             let runtime = runtimes.values().next().unwrap();
             runtime
@@ -2087,7 +2197,7 @@ mod tests {
                     state,
                 },
             )]);
-            let (_, mut restored_terminals, restored_runtimes) = restore_handoff(
+            let (restored_workspaces, restored_terminals, restored_runtimes) = restore_handoff(
                 &snapshot,
                 4096,
                 test_restore_shell(),
@@ -2100,7 +2210,16 @@ mod tests {
             .unwrap();
             drop(restored_runtimes);
             drop(runtimes);
-            let terminal = restored_terminals.values_mut().next().unwrap();
+            let mut app = pane_name_test_app();
+            app.state.workspaces = restored_workspaces;
+            app.state.terminals = restored_terminals;
+            let target = app.resolve_agent_target("coord").unwrap();
+            assert_eq!(target.pane_id, app.state.workspaces[0].tabs[0].root_pane);
+            let terminal = app
+                .state
+                .terminals
+                .get_mut(target.terminal_id.as_str())
+                .unwrap();
             assert_eq!(terminal.state, state_before_handoff);
             terminal.set_detected_state(Some(crate::detect::Agent::Pi), AgentState::Idle);
             assert_eq!(
@@ -2307,6 +2426,7 @@ mod tests {
         let (terminal, runtimes) = restored_single_terminal(super::super::snapshot::PaneSnapshot {
             cwd,
             label: Some("pinned".into()),
+            pane_name: None,
             agent_name: None,
             managed_agent_kind: None,
             agent_session: None,
@@ -2328,6 +2448,7 @@ mod tests {
             let snapshot = single_pane_session(super::super::snapshot::PaneSnapshot {
                 cwd,
                 label: Some("worker".into()),
+                pane_name: None,
                 agent_name: Some("worker".into()),
                 managed_agent_kind: Some("vibe".into()),
                 agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
@@ -2378,6 +2499,7 @@ mod tests {
         let (terminal, runtimes) = restored_single_terminal(super::super::snapshot::PaneSnapshot {
             cwd,
             label: Some("agent".into()),
+            pane_name: None,
             agent_name: Some("worker".into()),
             managed_agent_kind: Some("vibe".into()),
             agent_session: Some(super::super::snapshot::PaneAgentSessionSnapshot {
@@ -2411,6 +2533,7 @@ mod tests {
         let (terminal, runtimes) = restored_single_terminal(super::super::snapshot::PaneSnapshot {
             cwd,
             label: None,
+            pane_name: None,
             agent_name: None,
             managed_agent_kind: None,
             agent_session: None,
@@ -2437,6 +2560,7 @@ mod tests {
             super::super::snapshot::PaneSnapshot {
                 cwd: cwd.clone(),
                 label: None,
+                pane_name: None,
                 agent_name: None,
                 managed_agent_kind: None,
                 agent_session: None,

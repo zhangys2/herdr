@@ -106,7 +106,7 @@ Raw socket method names use dot notation:
 | Pane | `pane.split`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.pin`, `pane.unpin`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.close`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
-| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.new`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.restart`, `agent.view.set`, `agent.view.clear` |
+| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.new`, `agent.wait`, `agent.rename`, `agent.pane_name`, `agent.focus`, `agent.start`, `agent.restart`, `agent.view.set`, `agent.view.clear` |
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
@@ -114,6 +114,8 @@ Raw socket method names use dot notation:
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `until` accepts `idle`, `working`, `blocked`, `done`, `unknown`, and `exited`. Without `until`, the wait matches `idle`, `done`, or `blocked`. If the agent exits and `exited` was not requested, the wait returns `agent_not_running`. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
 
 `agent.start` returns `agent_cwd_missing` when the target pane's reported `cwd` is not an existing directory. `agent.restart` stops the pane's agent and relaunches its saved launch command. Optional `args` replace the saved arguments. The response type is `agent_started` and includes the launched `argv`.
+
+`agent.pane_name` takes `{"target":"w1:p1","name":"coord"}` and returns `pane_info`. Use an existing name or public pane ID as `target`; omit `name` or pass `null` to clear it. A name already owned by another pane returns `agent_name_taken`. Agent records, pane records and `pane.updated` events expose the optional `pane_name` field. A pane name resolves independently of the current agent's process or session.
 
 `workspace.move_block` atomically moves the ordered `workspace_ids` before `before_workspace_id`; omit the anchor to move the block to the end. The ids must be unique and the anchor cannot be part of the block. The response contains the authoritative ordered workspace list.
 

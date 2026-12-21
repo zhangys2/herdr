@@ -886,6 +886,12 @@
             "pane_id": {
               "type": "string"
             },
+            "pane_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "pinned": {
               "default": false,
               "type": "boolean"
@@ -1322,6 +1328,23 @@
                 "integer",
                 "null"
               ]
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "AgentPaneNameParams": {
+          "properties": {
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "target": {
+              "type": "string"
             }
           },
           "required": [
@@ -6536,6 +6559,22 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.pane_name",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentPaneNameParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6925,6 +6964,12 @@
             },
             "pane_id": {
               "type": "string"
+            },
+            "pane_name": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "pinned": {
               "default": false,
@@ -8317,6 +8362,12 @@
             },
             "pane_id": {
               "type": "string"
+            },
+            "pane_name": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "pinned": {
               "default": false,
