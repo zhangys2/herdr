@@ -1198,6 +1198,114 @@ mod tests {
     }
 
     #[test]
+    fn agent_get_and_list_expose_blocked_summary() {
+        let mut app = app_with_agent();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].tabs[0].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        {
+            let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+            terminal.set_detected_state(Some(Agent::Pi), AgentState::Working);
+            terminal.set_agent_name("reviewer".into());
+        }
+        let summary = crate::api::schema::BlockedSummary {
+            kind: "permission_approval".into(),
+            prompt: Some("Allow once?".into()),
+            choices: vec!["Allow once".into(), "Deny".into()],
+            summary: Some("Permission needed".into()),
+        };
+        let report = |app: &mut App, state: AgentState, blocked_summary| {
+            app.handle_internal_event(crate::events::AppEvent::StateChanged {
+                pane_id,
+                agent: Some(Agent::Pi),
+                state,
+                visible_blocker: state == AgentState::Blocked,
+                blocked_summary,
+                visible_working: false,
+                process_exited: false,
+                observed_at: std::time::Instant::now(),
+            });
+        };
+        let pane_target = app.public_pane_id(0, pane_id).unwrap();
+        let get = |app: &mut App, target: &str| {
+            let response = app.handle_agent_get(
+                "get".into(),
+                AgentTarget {
+                    target: target.into(),
+                    metadata_only: false,
+                },
+            );
+            let success: SuccessResponse = serde_json::from_str(&response)
+                .unwrap_or_else(|err| panic!("bad response: {err}: {response}"));
+            let ResponseResult::AgentInfo { agent } = success.result else {
+                panic!("expected agent info: {response}");
+            };
+            agent
+        };
+
+        report(&mut app, AgentState::Blocked, Some(summary.clone()));
+        let blocked = get(&mut app, "reviewer");
+        assert_eq!(blocked.agent_status, AgentStatus::Blocked);
+        assert_eq!(blocked.blocked_summary, Some(summary.clone()));
+
+        let response = app.handle_agent_list("list".into());
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::AgentList { agents } = success.result else {
+            panic!("expected agent list: {response}");
+        };
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].blocked_summary, Some(summary.clone()));
+
+        // The wire JSON carries the summary, not only the internal state.
+        let wire: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(
+            wire["result"]["agents"][0]["blocked_summary"]["kind"],
+            "permission_approval"
+        );
+        assert_eq!(
+            wire["result"]["agents"][0]["blocked_summary"]["summary"],
+            "Permission needed"
+        );
+
+        // A hook-reported blocker is summarized into the same output field.
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_hook_authority(
+                "plugin".into(),
+                "agent".into(),
+                AgentState::Blocked,
+                Some("  Approval\r\n needed  ".into()),
+                Some(1),
+            );
+        let hook_blocked = get(&mut app, &pane_target);
+        assert_eq!(hook_blocked.agent_status, AgentStatus::Blocked);
+        let hook_summary = hook_blocked.blocked_summary.unwrap();
+        assert_eq!(hook_summary.kind, "reported_blocker");
+        assert_eq!(hook_summary.summary.as_deref(), Some("Approval needed"));
+
+        // Unblocking clears the summary from both outputs.
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_hook_authority(
+                "plugin".into(),
+                "agent".into(),
+                AgentState::Idle,
+                None,
+                Some(2),
+            );
+        report(&mut app, AgentState::Idle, None);
+        assert_eq!(get(&mut app, &pane_target).blocked_summary, None);
+        let response = app.handle_agent_list("list".into());
+        let wire: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert!(wire["result"]["agents"][0].get("blocked_summary").is_none());
+    }
+
+    #[test]
     fn agent_cwd_metadata_and_start_handle_file_and_symlink_dir_cwds() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
