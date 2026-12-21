@@ -113,7 +113,7 @@ Raw socket method names use dot notation:
 
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `until` accepts `idle`, `working`, `blocked`, `done`, `unknown`, and `exited`. Without `until`, the wait matches `idle`, `done`, or `blocked`. If the agent exits and `exited` was not requested, the wait returns `agent_not_running`. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
 
-`agent.start` returns `agent_cwd_missing` when the target pane's reported `cwd` is not an existing directory. `agent.restart` stops the pane's agent and relaunches its saved launch command. Optional `args` replace the saved arguments. The response type is `agent_started` and includes the launched `argv`.
+`agent.start` returns `agent_cwd_missing` when the target pane's reported `cwd` is not an existing directory. `agent.restart` stops the pane's agent and relaunches it with its saved flags and current session, if known. Optional `args` replace the saved arguments and are used as given. The response type is `agent_started` and includes the launched `argv`.
 
 `workspace.move_block` atomically moves the ordered `workspace_ids` before `before_workspace_id`; omit the anchor to move the block to the end. The ids must be unique and the anchor cannot be part of the block. The response contains the authoritative ordered workspace list.
 

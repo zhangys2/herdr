@@ -90,7 +90,7 @@ pub fn merge_launch_argv(saved: &[String], resume: &[String]) -> Option<Vec<Stri
             return Some(merged);
         }
     }
-    if resume_args.is_empty() || saved_args.is_empty() {
+    if resume_args.is_empty() {
         return Some(saved.to_vec());
     }
     if saved_args
@@ -227,21 +227,106 @@ pub fn persisted_session_from_launch_args(
 }
 
 fn vibe_resume_option(args: &[String]) -> Option<(std::ops::Range<usize>, Option<&str>)> {
+    session_option(args, "--resume")
+}
+
+fn session_option<'a>(
+    args: &'a [String],
+    flag: &str,
+) -> Option<(std::ops::Range<usize>, Option<&'a str>)> {
     args.iter()
         .take_while(|arg| *arg != "--")
         .enumerate()
         .find_map(|(index, arg)| {
-            if arg == "--resume" {
+            if arg == flag {
                 let id = args.get(index + 1).filter(|id| !id.starts_with('-'));
                 Some((
                     index..index + 1 + usize::from(id.is_some()),
                     id.map(String::as_str),
                 ))
             } else {
-                let id = arg.strip_prefix("--resume=")?;
+                let id = arg.strip_prefix(flag)?.strip_prefix('=')?;
                 Some((index..index + 1, (!id.starts_with('-')).then_some(id)))
             }
         })
+}
+
+pub(crate) fn strip_launch_session_args(agent: crate::detect::Agent, argv: &mut Vec<String>) {
+    use crate::detect::Agent::*;
+
+    if argv
+        .first()
+        .and_then(|program| crate::detect::identify_agent(program))
+        != Some(agent)
+    {
+        return;
+    }
+
+    let flag = match agent {
+        Claude | Cursor | Devin | Droid | GithubCopilot | Grok | Hermes | Omp | Qodercli | Qwen
+        | Vibe => "--resume",
+        Kilo | Kimi | OpenCode | Pi => "--session",
+        Antigravity | Letta => "--conversation",
+        Mastracode => "--thread",
+        Codex => {
+            let end = argv
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(argv.len());
+            if argv.get(1).is_some_and(|arg| arg == "resume") {
+                let has_id = argv.get(2).is_some_and(|arg| !arg.starts_with('-'));
+                argv.drain(1..2 + usize::from(has_id));
+            } else if end >= 3 && argv[end - 2] == "resume" && is_codex_thread_id(&argv[end - 1]) {
+                argv.drain(end - 2..end);
+            }
+            return;
+        }
+        _ => return,
+    };
+    while let Some((mut range, value)) = session_option(&argv[1..], flag) {
+        if agent == Letta
+            && value == Some("default")
+            && argv.get(range.end + 1).is_some_and(|arg| arg == "--agent")
+            && argv
+                .get(range.end + 2)
+                .is_some_and(|arg| !arg.starts_with('-'))
+        {
+            range.end += 2;
+        }
+        argv.drain(range.start + 1..range.end + 1);
+    }
+}
+
+fn is_codex_thread_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+pub(crate) fn merge_native_restart_argv(
+    agent: crate::detect::Agent,
+    launch: &[String],
+    resume: Vec<String>,
+) -> Vec<String> {
+    if launch
+        .first()
+        .and_then(|program| crate::detect::identify_agent(program))
+        != Some(agent)
+    {
+        return resume;
+    }
+    let mut argv = launch.to_vec();
+    let end = argv
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(argv.len());
+    argv.splice(end..end, resume.into_iter().skip(1));
+    argv
 }
 
 pub fn normalize_session_start_source(value: Option<String>) -> Option<String> {
@@ -1107,6 +1192,45 @@ mod tests {
             &AgentSessionRef::path(&agy_session).unwrap()
         )
         .is_none());
+    }
+
+    #[test]
+    fn native_restart_replaces_resume_options_but_not_positional_arguments() {
+        let mut launch = argv(&[
+            "vibe",
+            "--resume=old",
+            "--yolo",
+            "--resume",
+            "older",
+            "--",
+            "--resume",
+            "literal",
+        ]);
+        strip_launch_session_args(crate::detect::Agent::Vibe, &mut launch);
+        assert_eq!(
+            merge_native_restart_argv(
+                crate::detect::Agent::Vibe,
+                &launch,
+                argv(&["vibe", "--resume", "current"]),
+            ),
+            argv(&["vibe", "--yolo", "--resume", "current", "--", "--resume", "literal"])
+        );
+    }
+
+    #[test]
+    fn codex_restart_distinguishes_legacy_resume_suffix_from_model_and_prompt() {
+        let mut legacy = argv(&[
+            "codex",
+            "--full-auto",
+            "resume",
+            "12345678-abcd-1234-abcd-123456789abc",
+        ]);
+        strip_launch_session_args(crate::detect::Agent::Codex, &mut legacy);
+        assert_eq!(legacy, argv(&["codex", "--full-auto"]));
+
+        let mut prompt = argv(&["codex", "--model", "resume", "prompt"]);
+        strip_launch_session_args(crate::detect::Agent::Codex, &mut prompt);
+        assert_eq!(prompt, argv(&["codex", "--model", "resume", "prompt"]));
     }
 
     #[test]

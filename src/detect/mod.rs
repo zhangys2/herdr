@@ -274,7 +274,7 @@ pub fn identify_agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Ag
     identify_agent_process_in_job(job).map(|(agent, name, _)| (agent, name))
 }
 
-/// Full argv of the process in `job` that runs `expected`, when available.
+/// Relaunch argv of the process in `job` that runs `expected`, when available.
 pub fn launch_argv_from_foreground_job(
     job: &crate::platform::ForegroundJob,
     expected: Agent,
@@ -292,7 +292,32 @@ pub fn launch_argv_from_foreground_job(
     if argv.is_empty() || argv.iter().any(|arg| arg.chars().any(char::is_control)) {
         return None;
     }
-    Some(argv)
+    Some(normalize_agent_launch_argv(argv, expected))
+}
+
+pub(crate) fn normalize_agent_launch_argv(mut argv: Vec<String>, agent: Agent) -> Vec<String> {
+    let Some(runtime) = argv.first() else {
+        return argv;
+    };
+    let runtime = normalized_agent_lookup_name(path_basename(runtime));
+    let script = match runtime.as_str() {
+        "node" | "bun" => script_args(&argv, &["-e", "--eval", "-p", "--print"], &[]),
+        "sh" | "bash" | "zsh" | "fish" => script_args(&argv, &["-c"], &[]),
+        name if is_python_runtime(name) => script_args(&argv, &["-c"], &["-m"]),
+        _ => None,
+    };
+    if let Some(script) = script.filter(|script| {
+        agent_name_from_path_token(&script[0])
+            .as_deref()
+            .and_then(identify_agent)
+            == Some(agent)
+            || (agent == Agent::Cursor && cursor_agent_name_from_bundled_node_argv(&argv).is_some())
+    }) {
+        let start = argv.len() - script.len();
+        argv.drain(..start);
+        argv[0] = interactive_agent_executable(agent).to_string();
+    }
+    argv
 }
 
 /// Like [`identify_agent_in_job`], plus the pid of the process that matched.
@@ -687,12 +712,18 @@ fn script_arg_agent_name(
     eval_flags: &[&str],
     module_flags: &[&str],
 ) -> Option<String> {
-    let mut args = argv.iter().skip(1);
-    while let Some(arg) = args.next() {
+    agent_name_from_path_token(script_args(argv, eval_flags, module_flags)?.first()?)
+}
+
+fn script_args<'a>(
+    argv: &'a [String],
+    eval_flags: &[&str],
+    module_flags: &[&str],
+) -> Option<&'a [String]> {
+    let mut args = argv.iter().enumerate().skip(1);
+    while let Some((index, arg)) = args.next() {
         if arg == "--" {
-            return args
-                .next()
-                .and_then(|token| agent_name_from_path_token(token));
+            return argv.get(index + 1..).filter(|args| !args.is_empty());
         }
 
         if flag_matches(arg, eval_flags) || flag_matches(arg, module_flags) {
@@ -706,7 +737,7 @@ fn script_arg_agent_name(
             continue;
         }
 
-        return agent_name_from_path_token(arg);
+        return Some(&argv[index..]);
     }
 
     None
@@ -2355,6 +2386,47 @@ mod tests {
             identify_agent_in_job(&job),
             Some((Agent::Codex, "codex".to_string()))
         );
+    }
+
+    #[test]
+    fn launch_argv_from_foreground_job_normalizes_agent_scripts() {
+        for (agent, name, argv, expected) in [
+            (
+                Agent::Vibe,
+                "vibe",
+                ["/venv/bin/python", "/venv/bin/vibe", "--yolo"],
+                "vibe",
+            ),
+            (
+                Agent::Vibe,
+                "python3.13",
+                ["/venv/bin/python3.13", "/venv/bin/vibe", "--yolo"],
+                "vibe",
+            ),
+            (
+                Agent::Pi,
+                "node",
+                [
+                    "node",
+                    "/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+                    "--yolo",
+                ],
+                "pi",
+            ),
+        ] {
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 10,
+                processes: vec![foreground_process(10, name, &argv)],
+            };
+            assert_eq!(
+                identify_agent_process_in_job(&job).map(|(agent, _, _)| agent),
+                Some(agent)
+            );
+            assert_eq!(
+                launch_argv_from_foreground_job(&job, agent),
+                Some(vec![expected.into(), "--yolo".into()])
+            );
+        }
     }
 
     #[test]
