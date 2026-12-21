@@ -159,6 +159,16 @@ pub(super) fn snapshot_with_completions(
             state_labels.sort_by(|left, right| left.0.cmp(&right.0));
             let mut tokens = agent.tokens.into_iter().collect::<Vec<_>>();
             tokens.sort_by(|left, right| left.0.cmp(&right.0));
+            // Sidebar tokens must never surface screen-derived values. The model
+            // below is reported metadata or a launch flag (effective telemetry
+            // has no screen fallback for it), but the context percentage is
+            // projected from reported metadata only; the JSON API keeps the
+            // effective telemetry, which may fall back to the detection screen.
+            let reported_context_pct = app
+                .state
+                .terminals
+                .get(agent.terminal_id.as_str())
+                .and_then(|terminal| terminal.reported_context_pct());
             protocol::ClientShellAgent {
                 pane_id,
                 workspace_id: agent.workspace_id,
@@ -169,6 +179,8 @@ pub(super) fn snapshot_with_completions(
                 title: agent.title,
                 terminal_title: agent.terminal_title,
                 terminal_title_stripped: agent.terminal_title_stripped,
+                model: agent.telemetry.model,
+                context_pct: reported_context_pct,
                 agent_status: agent.agent_status,
                 state_change_seq: agent.state_change_seq,
                 state_labels,
@@ -716,6 +728,213 @@ mod tests {
             .terminal_runtimes
             .values()
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
+    }
+
+    #[test]
+    fn snapshot_agents_carry_reported_telemetry_until_agent_exit() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let workspace = crate::workspace::Workspace::test_new("active");
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        {
+            let terminal = app
+                .state
+                .terminals
+                .values_mut()
+                .next()
+                .expect("test terminal");
+            terminal.set_detected_state(
+                Some(crate::detect::Agent::Pi),
+                crate::detect::AgentState::Working,
+            );
+            terminal.agent_name = Some("pi".into());
+            terminal.set_agent_metadata(crate::terminal::AgentMetadataReport {
+                source: "custom:telemetry".into(),
+                agent_label: None,
+                applies_to_source: None,
+                title: None,
+                display_agent: None,
+                state_labels: Default::default(),
+                telemetry: crate::api::schema::AgentTelemetry {
+                    approval_mode: None,
+                    model: Some("opus".into()),
+                    context_pct: Some(72),
+                },
+                clear_title: false,
+                clear_telemetry: false,
+                clear_display_agent: false,
+                clear_state_labels: false,
+                ttl: None,
+                seq: None,
+            });
+        }
+
+        let shell = snapshot(&app, "boot", 1, None, None);
+        assert_eq!(shell.agents.len(), 1);
+        assert_eq!(shell.agents[0].model.as_deref(), Some("opus"));
+        assert_eq!(shell.agents[0].context_pct, Some(72));
+
+        {
+            let terminal = app
+                .state
+                .terminals
+                .values_mut()
+                .next()
+                .expect("test terminal");
+            terminal.set_detected_state_with_screen_signals_at(
+                Some(crate::detect::Agent::Pi),
+                crate::detect::AgentState::Idle,
+                false,
+                None,
+                false,
+                true,
+                std::time::Instant::now(),
+            );
+        }
+
+        let shell = snapshot(&app, "boot", 2, None, None);
+        assert_eq!(shell.agents.len(), 1);
+        assert_eq!(shell.agents[0].model, None);
+        assert_eq!(shell.agents[0].context_pct, None);
+    }
+
+    #[test]
+    fn snapshot_agents_drop_launch_telemetry_on_agent_kind_change() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let workspace = crate::workspace::Workspace::test_new("active");
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        {
+            let terminal = app
+                .state
+                .terminals
+                .values_mut()
+                .next()
+                .expect("test terminal");
+            terminal.set_launch_argv(vec!["vibe".into(), "--model=launch-model".into()]);
+            terminal.set_detected_state(
+                Some(crate::detect::Agent::Vibe),
+                crate::detect::AgentState::Idle,
+            );
+        }
+
+        let shell = snapshot(&app, "boot", 1, None, None);
+        assert_eq!(shell.agents.len(), 1);
+        assert_eq!(shell.agents[0].model.as_deref(), Some("launch-model"));
+
+        {
+            let terminal = app
+                .state
+                .terminals
+                .values_mut()
+                .next()
+                .expect("test terminal");
+            terminal.set_detected_state(
+                Some(crate::detect::Agent::Pi),
+                crate::detect::AgentState::Working,
+            );
+        }
+
+        let shell = snapshot(&app, "boot", 2, None, None);
+        assert_eq!(shell.agents.len(), 1);
+        assert_eq!(shell.agents[0].model, None);
+        assert_eq!(shell.agents[0].context_pct, None);
+    }
+
+    #[test]
+    fn snapshot_agents_never_project_screen_derived_context_pct() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let workspace = crate::workspace::Workspace::test_new("active");
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+
+        {
+            let terminal = app
+                .state
+                .terminals
+                .values_mut()
+                .next()
+                .expect("test terminal");
+            terminal.set_detected_state(
+                Some(crate::detect::Agent::Vibe),
+                crate::detect::AgentState::Idle,
+            );
+            // Screen-only usage: the detection screen reports a context
+            // percentage, but no metadata was ever reported.
+            terminal.observe_vibe_context_pct(Some(42));
+        }
+
+        // The JSON API keeps the effective telemetry (screen fallback
+        // included); only the sidebar-facing projection excludes it.
+        let api = app.session_metadata_snapshot();
+        assert_eq!(api.agents.len(), 1);
+        assert_eq!(api.agents[0].telemetry.context_pct, Some(42));
+
+        let shell = snapshot(&app, "boot", 1, None, None);
+        assert_eq!(shell.agents.len(), 1);
+        assert_eq!(shell.agents[0].model, None);
+        assert_eq!(shell.agents[0].context_pct, None);
+
+        {
+            let terminal = app
+                .state
+                .terminals
+                .values_mut()
+                .next()
+                .expect("test terminal");
+            terminal.set_agent_metadata(crate::terminal::AgentMetadataReport {
+                source: "custom:telemetry".into(),
+                agent_label: Some("vibe".into()),
+                applies_to_source: None,
+                title: None,
+                display_agent: None,
+                state_labels: Default::default(),
+                telemetry: crate::api::schema::AgentTelemetry {
+                    approval_mode: None,
+                    model: Some("opus".into()),
+                    context_pct: Some(72),
+                },
+                clear_title: false,
+                clear_telemetry: false,
+                clear_display_agent: false,
+                clear_state_labels: false,
+                ttl: None,
+                seq: None,
+            });
+            // A newer screen value must not override the reported one.
+            terminal.observe_vibe_context_pct(Some(55));
+        }
+
+        let shell = snapshot(&app, "boot", 2, None, None);
+        assert_eq!(shell.agents.len(), 1);
+        assert_eq!(shell.agents[0].model.as_deref(), Some("opus"));
+        assert_eq!(shell.agents[0].context_pct, Some(72));
     }
 
     #[test]

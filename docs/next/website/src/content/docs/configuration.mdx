@@ -390,7 +390,9 @@ Agent rows accept these built-in tokens:
 - `agent` — detected or reported agent display name.
 - `terminal_title` — latest OSC 0/2 terminal title after safety normalization.
 - `terminal_title_stripped` — the terminal title with one recognized leading activity or spinner glyph and its following whitespace removed.
-- `$name` — custom pane metadata named `name`.
+- `model` — the agent's model from the pane's effective telemetry: reported with `herdr pane report-metadata --model` or taken from launch flags. Omitted when unknown and cleared when the agent exits, is released, or changes kind.
+- `context_pct` — context window usage reported with `herdr pane report-metadata --context-pct`, rendered as a percentage such as `72%`. Never read from the terminal screen. Omitted when unknown and cleared with the agent.
+- `$name` — custom pane metadata named `name`. Custom tokens keep their `$` prefix, so a custom token named `model` (`$model`) still reads `--token model=...` metadata and stays independent of the `model` built-in.
 
 Space rows accept these built-in tokens:
 
@@ -455,12 +457,12 @@ claude = [
 
 An override replaces `rows`; it does not extend it. Override keys are case-sensitive canonical agent IDs such as `claude`, `codex`, and `pi`. Detection aliases such as `claude-code` are not accepted. Agents without an override, including custom reported agents, use `rows`.
 
-Custom `$name` tokens are dynamic values, not literal text. Add the token to a layout, then report its value from a script or plugin:
+Custom `$name` tokens are dynamic values, not literal text. Add the token to a layout, then report its value from a script or plugin. Telemetry built-ins such as `model` and `context_pct` need no custom token: report them with `--model` and `--context-pct` (which require `--agent`) and add the bare built-in name to the row:
 
 ```toml
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", "agent", "$model"],
+  ["state_icon", "agent", "model", "context_pct"],
   ["$summary"],
   ["workspace", "tab"],
 ]
@@ -469,7 +471,9 @@ rows = [
 ```bash
 herdr pane report-metadata <pane_id> \
   --source my-agent-hook \
-  --token model=opus \
+  --agent pi \
+  --model opus \
+  --context-pct 72 \
   --token summary="reviewing authentication"
 ```
 

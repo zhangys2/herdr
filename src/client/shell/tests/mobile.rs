@@ -198,6 +198,8 @@ fn mobile_header_and_switcher_render_released_sections_and_stable_targets() {
         title: None,
         terminal_title: None,
         terminal_title_stripped: None,
+        model: None,
+        context_pct: None,
         agent_status: AgentStatus::Blocked,
         state_change_seq: 1,
         state_labels: vec![("blocked".into(), "waiting".into())],

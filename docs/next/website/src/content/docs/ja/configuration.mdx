@@ -386,7 +386,9 @@ Agent の行では、次の組み込みトークンを使えます:
 - `agent` — 検出または報告されたエージェントの表示名。
 - `terminal_title` — 安全性のための正規化後の最新の OSC 0/2 ターミナルタイトル。
 - `terminal_title_stripped` — 認識された先頭のアクティビティまたはスピナーのグリフ 1 つと、それに続く空白を除去したターミナルタイトル。
-- `$name` — `name` という名前のカスタムペインメタデータ。
+- `model` — ペインの有効なテレメトリからのエージェントのモデル。`herdr pane report-metadata --model` で報告するか、起動フラグから取得します。不明な場合は省略され、エージェントの終了・解放・種類の変更時にクリアされます。
+- `context_pct` — `herdr pane report-metadata --context-pct` で報告されたコンテキストウィンドウ使用率。`72%` のようなパーセンテージで表示されます。ターミナル画面からは読み取りません。不明な場合は省略され、エージェントとともにクリアされます。
+- `$name` — `name` という名前のカスタムペインメタデータ。カスタムトークンは `$` プレフィックスを保持するため、`model` という名前のカスタムトークン（`$model`）は引き続き `--token model=...` のメタデータを読み取り、`model` 組み込みトークンとは独立したままです。
 
 Space の行では、次の組み込みトークンを使えます:
 
@@ -451,12 +453,12 @@ claude = [
 
 上書きは `rows` を置き換えるもので、拡張するものではありません。上書きのキーには、`claude`、`codex`、`pi` のような大文字と小文字を区別する正規エージェント ID を使います。`claude-code` のような検出エイリアスは使えません。カスタム報告されたエージェントを含め、上書きがないエージェントには `rows` が使われます。
 
-カスタム `$name` トークンは動的な値であり、リテラルテキストではありません。トークンをレイアウトに追加してから、スクリプトまたはプラグインで値を報告します:
+カスタム `$name` トークンは動的な値であり、リテラルテキストではありません。トークンをレイアウトに追加してから、スクリプトまたはプラグインで値を報告します。`model` や `context_pct` のようなテレメトリの組み込みトークンにはカスタムトークンは不要です。`--model` と `--context-pct`（いずれも `--agent` が必要）で報告し、行にはプレフィックスなしの組み込み名を追加します:
 
 ```toml
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", "agent", "$model"],
+  ["state_icon", "agent", "model", "context_pct"],
   ["$summary"],
   ["workspace", "tab"],
 ]
@@ -465,7 +467,9 @@ rows = [
 ```bash
 herdr pane report-metadata <pane_id> \
   --source my-agent-hook \
-  --token model=opus \
+  --agent pi \
+  --model opus \
+  --context-pct 72 \
   --token summary="reviewing authentication"
 ```
 
