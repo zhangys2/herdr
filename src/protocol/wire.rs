@@ -1080,10 +1080,11 @@ pub struct ClientShellAgent {
     pub title: Option<String>,
     pub terminal_title: Option<String>,
     pub terminal_title_stripped: Option<String>,
-    /// Effective agent model from reported metadata or launch flags.
+    /// Agent model from reported metadata or launch flags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Effective context window usage percentage from reported metadata or launch flags.
+    /// Context window usage percentage from reported metadata only; the
+    /// sidebar projection never surfaces screen-derived values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<u8>,
     #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
@@ -1385,6 +1386,147 @@ pub struct SemanticNotification {
     pub position: Option<crate::config::ToastHerdrPosition>,
 }
 
+/// Frozen generation-1 bincode payload for the reserved
+/// `ServerMessage::ClientShellSnapshot` tag.
+///
+/// This tree mirrors the client-shell snapshot layout exactly as published
+/// before the extensible JSON projection (`ClientShellSnapshot`, delivered as
+/// named JSON through `EndpointControl`) gained optional fields. It is
+/// deliberately independent of that tree: never add, remove, reorder, or
+/// reinterpret fields here, so payloads written by older servers keep
+/// decoding byte-for-byte. `AgentStatus` and `ClientShellCommandAction` are
+/// shared because both are append-closed enums with `Unknown` fallbacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellSnapshot {
+    pub boot_id: String,
+    pub revision: u64,
+    pub config_diagnostic: Option<String>,
+    pub product_announcement: Option<LegacyClientShellProductAnnouncement>,
+    pub update_available: Option<String>,
+    pub update_install_command: String,
+    pub server_keybindings_toml: Option<String>,
+    pub latest_release_notes_available: bool,
+    pub integration_updates_available: bool,
+    pub worktree_directory: String,
+    pub release_notes: Option<LegacyClientShellReleaseNotes>,
+    pub focused_workspace_id: Option<String>,
+    pub focused_tab_id: Option<String>,
+    pub focused_pane_id: Option<String>,
+    pub tab_bar_right: Vec<LegacyClientShellTabStatusSegment>,
+    pub tab_bar_right_separator: String,
+    pub agent_view_label: Option<String>,
+    pub agent_order: Vec<String>,
+    pub workspaces: Vec<LegacyClientShellWorkspace>,
+    pub tabs: Vec<LegacyClientShellTab>,
+    pub panes: Vec<LegacyClientShellPane>,
+    pub agents: Vec<LegacyClientShellAgent>,
+    pub commands: Vec<LegacyClientShellCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellProductAnnouncement {
+    pub version: String,
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub preview: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellReleaseNotes {
+    pub version: String,
+    pub body: String,
+    pub preview: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellTabStatusSegment {
+    pub text: String,
+    pub accent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellWorkspace {
+    pub workspace_id: String,
+    pub active_tab_id: String,
+    pub new_workspace_cwd: String,
+    pub number: usize,
+    pub label: String,
+    pub custom_label: bool,
+    pub branch: Option<String>,
+    pub git_ahead_behind: Option<(usize, usize)>,
+    pub tokens: Vec<(String, String)>,
+    pub worktree: Option<LegacyClientShellWorktree>,
+    pub focused: bool,
+    #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
+    pub agent_status: crate::api::schema::AgentStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellWorktree {
+    pub key: String,
+    pub label: String,
+    pub is_linked_worktree: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellTab {
+    pub tab_id: String,
+    pub workspace_id: String,
+    pub number: usize,
+    pub label: String,
+    pub custom_label: bool,
+    pub zoomed: bool,
+    pub focused: bool,
+    #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
+    pub agent_status: crate::api::schema::AgentStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellPane {
+    pub pane_id: String,
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub label: Option<String>,
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub cwd_exists: bool,
+    pub foreground_cwd: Option<String>,
+    pub focused: bool,
+    pub right_click_passthrough: bool,
+}
+
+/// Frozen pre-telemetry agent row: the extensible `ClientShellAgent` gained
+/// optional `model`/`context_pct` fields for the JSON projection, which must
+/// not reach this binary payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellAgent {
+    pub pane_id: String,
+    pub workspace_id: String,
+    pub tab_id: String,
+    pub name: Option<String>,
+    pub display_agent: Option<String>,
+    pub agent: Option<String>,
+    pub title: Option<String>,
+    pub terminal_title: Option<String>,
+    pub terminal_title_stripped: Option<String>,
+    #[serde(deserialize_with = "deserialize_client_shell_agent_status")]
+    pub agent_status: crate::api::schema::AgentStatus,
+    pub state_change_seq: u64,
+    pub state_labels: Vec<(String, String)>,
+    pub tokens: Vec<(String, String)>,
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyClientShellCommand {
+    pub command_id: String,
+    pub binding_label: String,
+    pub binding_labels: Vec<String>,
+    pub action: ClientShellCommandAction,
+    pub description: Option<String>,
+}
+
 /// Messages sent from the server to the client over the client protocol socket.
 ///
 /// Variant order is frozen for endpoint generation 1. Add compatible endpoint
@@ -1472,7 +1614,11 @@ pub enum ServerMessage {
     GraphicsTransmissionRetired { transfer_id: u64, image_id: u32 },
 
     /// Initial metadata for a client-owned shell.
-    ClientShellSnapshot(Box<ClientShellSnapshot>),
+    ///
+    /// Reserved legacy tag: the payload is the frozen `LegacyClientShellSnapshot`
+    /// tree, independent of the extensible JSON snapshot sent through
+    /// `EndpointControl`. Current clients reject unnegotiated binary snapshots.
+    ClientShellSnapshot(Box<LegacyClientShellSnapshot>),
 
     /// Active-tab pane content rendered at a client-requested origin-relative size.
     PaneSurface(PaneSurfaceFrame),
@@ -2847,11 +2993,14 @@ mod tests {
 
     #[test]
     fn client_shell_snapshot_roundtrip() {
-        let msg = ServerMessage::ClientShellSnapshot(Box::new(ClientShellSnapshot {
+        // Nonempty frozen legacy payload, including a populated agent row:
+        // the reserved bincode tag must keep the pre-telemetry layout
+        // byte-for-byte, independent of the extensible JSON snapshot.
+        let msg = ServerMessage::ClientShellSnapshot(Box::new(LegacyClientShellSnapshot {
             boot_id: "boot-1".into(),
             revision: 1,
             config_diagnostic: Some("endpoint config warning".into()),
-            product_announcement: Some(ClientShellProductAnnouncement {
+            product_announcement: Some(LegacyClientShellProductAnnouncement {
                 version: "0.8.2".into(),
                 id: "client-shell".into(),
                 title: "Client shell".into(),
@@ -2864,7 +3013,7 @@ mod tests {
             latest_release_notes_available: true,
             integration_updates_available: true,
             worktree_directory: "/tmp/herdr-worktrees".into(),
-            release_notes: Some(ClientShellReleaseNotes {
+            release_notes: Some(LegacyClientShellReleaseNotes {
                 version: "0.8.3".into(),
                 body: "### New\n- Update ready".into(),
                 preview: true,
@@ -2872,14 +3021,14 @@ mod tests {
             focused_workspace_id: Some("w1".into()),
             focused_tab_id: Some("w1:t1".into()),
             focused_pane_id: Some("w1:p1".into()),
-            tab_bar_right: vec![ClientShellTabStatusSegment {
+            tab_bar_right: vec![LegacyClientShellTabStatusSegment {
                 text: "host".into(),
                 accent: false,
             }],
             tab_bar_right_separator: " · ".into(),
             agent_view_label: None,
-            agent_order: Vec::new(),
-            workspaces: vec![ClientShellWorkspace {
+            agent_order: vec!["w1:p1".into()],
+            workspaces: vec![LegacyClientShellWorkspace {
                 workspace_id: "w1".into(),
                 active_tab_id: "w1:t1".into(),
                 new_workspace_cwd: "/tmp".into(),
@@ -2887,13 +3036,17 @@ mod tests {
                 label: "shell".into(),
                 custom_label: false,
                 branch: Some("main".into()),
-                git_ahead_behind: None,
-                tokens: Vec::new(),
-                worktree: None,
+                git_ahead_behind: Some((2, 1)),
+                tokens: vec![("branch".into(), "main".into())],
+                worktree: Some(LegacyClientShellWorktree {
+                    key: "repo".into(),
+                    label: "repo".into(),
+                    is_linked_worktree: true,
+                }),
                 focused: true,
                 agent_status: crate::api::schema::AgentStatus::Idle,
             }],
-            tabs: vec![ClientShellTab {
+            tabs: vec![LegacyClientShellTab {
                 tab_id: "w1:t1".into(),
                 workspace_id: "w1".into(),
                 number: 1,
@@ -2901,21 +3054,36 @@ mod tests {
                 custom_label: true,
                 zoomed: false,
                 focused: true,
-                agent_status: crate::api::schema::AgentStatus::Idle,
+                agent_status: crate::api::schema::AgentStatus::Working,
             }],
-            panes: vec![ClientShellPane {
+            panes: vec![LegacyClientShellPane {
                 pane_id: "w1:p1".into(),
                 workspace_id: "w1".into(),
                 tab_id: "w1:t1".into(),
-                label: None,
+                label: Some("editor".into()),
                 cwd: Some("/repo".into()),
                 cwd_exists: true,
                 foreground_cwd: Some("/repo".into()),
                 focused: true,
-                right_click_passthrough: false,
+                right_click_passthrough: true,
             }],
-            agents: Vec::new(),
-            commands: vec![ClientShellCommand {
+            agents: vec![LegacyClientShellAgent {
+                pane_id: "w1:p1".into(),
+                workspace_id: "w1".into(),
+                tab_id: "w1:t1".into(),
+                name: Some("reviewer".into()),
+                display_agent: Some("Reviewer".into()),
+                agent: Some("vibe".into()),
+                title: Some("fix wire compat".into()),
+                terminal_title: Some("vibe — fix wire compat".into()),
+                terminal_title_stripped: Some("fix wire compat".into()),
+                agent_status: crate::api::schema::AgentStatus::Working,
+                state_change_seq: 7,
+                state_labels: vec![("working".into(), "thinking".into())],
+                tokens: vec![("summary".into(), "indexing".into())],
+                focused: true,
+            }],
+            commands: vec![LegacyClientShellCommand {
                 command_id: "cmd_0123456789abcdef0123456789abcdef".into(),
                 binding_label: "prefix+z".into(),
                 binding_labels: vec!["prefix+z".into()],
@@ -2924,9 +3092,16 @@ mod tests {
             }],
         }));
         let encoded = bincode::serde::encode_to_vec(&msg, bincode::config::standard()).unwrap();
-        let (decoded, _): (ServerMessage, _) =
+        let (decoded, read): (ServerMessage, _) =
             bincode::serde::decode_from_slice(&encoded, bincode::config::standard()).unwrap();
+        assert_eq!(read, encoded.len());
         assert_eq!(msg, decoded);
+        // Frozen digest of the legacy payload: a mismatch means the reserved
+        // tag's binary layout changed; never update it to bless a wire change.
+        assert_eq!(
+            encoded_sha256(&msg),
+            "07769ff35e59a1806597a2116fb13572dea0a9a602a3712edcced4bb2eea7f99"
+        );
     }
 
     #[test]
