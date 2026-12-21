@@ -527,7 +527,7 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
     }
 
     #[test]
-    fn model_and_context_pct_builtins_resolve_from_effective_telemetry() {
+    fn model_and_context_pct_builtins_resolve_from_agent_telemetry() {
         let mut entry = entry();
         entry.model = Some("opus".into());
         entry.context_pct = Some(72);

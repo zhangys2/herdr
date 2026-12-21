@@ -461,6 +461,21 @@ impl TerminalState {
         }
     }
 
+    /// Context percentage from reported agent metadata only.
+    ///
+    /// Unlike `effective_telemetry`, this never falls back to the detection
+    /// screen: the client-shell sidebar projection must not surface
+    /// screen-derived values, while the JSON API keeps the effective
+    /// behaviour. Launch flags never carry a context percentage, so there is
+    /// no launch fallback here either.
+    pub(crate) fn reported_context_pct(&self) -> Option<u8> {
+        self.valid_agent_metadata(Instant::now(), true)
+            .filter(|metadata| !metadata.telemetry.is_empty())
+            .filter(|metadata| metadata.telemetry.context_pct.is_some())
+            .max_by_key(|metadata| (metadata.reported_at, metadata.source.as_str()))
+            .and_then(|metadata| metadata.telemetry.context_pct)
+    }
+
     fn valid_agent_metadata(
         &self,
         now: Instant,

@@ -387,7 +387,7 @@ Agent 行支持以下内置 token：
 - `terminal_title` — 经过安全规范化的最新 OSC 0/2 终端标题。
 - `terminal_title_stripped` — 从终端标题开头移除一个可识别的活动或旋转指示符字形及其后空白后的结果。
 - `model` — 来自窗格有效遥测的智能体模型：通过 `herdr pane report-metadata --model` 报告，或从启动参数获取。未知时省略，并在智能体退出、释放或种类变化时清除。
-- `context_pct` — 来自同一有效遥测（`--context-pct` 或启动参数）的上下文窗口使用率，渲染为 `72%` 这样的百分比。未知时省略，并随智能体一并清除。
+- `context_pct` — 通过 `herdr pane report-metadata --context-pct` 报告的上下文窗口使用率，渲染为 `72%` 这样的百分比。不从终端屏幕读取。未知时省略，并随智能体一并清除。
 - `$name` — 名为 `name` 的自定义窗格元数据。自定义 token 保留 `$` 前缀，因此名为 `model` 的自定义 token（`$model`）仍读取 `--token model=...` 元数据，与 `model` 内置 token 相互独立。
 
 Space 行支持以下内置 token：

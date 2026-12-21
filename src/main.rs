@@ -346,8 +346,9 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Expanded agent rows. Built-ins are state_icon, state_text, machine, workspace, tab,
 # pane, agent, terminal_title, terminal_title_stripped, model, and context_pct.
-# model and context_pct show the pane's effective agent telemetry (reported metadata
-# or launch flags) and disappear when the value is unknown or the agent exits.
+# model and context_pct show the pane's agent telemetry (model: reported metadata
+# or launch flags; context_pct: reported metadata only, never the terminal screen)
+# and disappear when the value is unknown or the agent exits.
 # Custom values reported through pane metadata use a $name token.
 # A token occurrence may be styled with { token = "workspace", fg = "#89b4fa", bold = true, dim = false }.
 # Omitted style fields preserve the contextual default.

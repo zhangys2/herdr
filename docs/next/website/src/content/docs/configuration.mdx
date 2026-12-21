@@ -391,7 +391,7 @@ Agent rows accept these built-in tokens:
 - `terminal_title` — latest OSC 0/2 terminal title after safety normalization.
 - `terminal_title_stripped` — the terminal title with one recognized leading activity or spinner glyph and its following whitespace removed.
 - `model` — the agent's model from the pane's effective telemetry: reported with `herdr pane report-metadata --model` or taken from launch flags. Omitted when unknown and cleared when the agent exits, is released, or changes kind.
-- `context_pct` — context window usage from the same effective telemetry (`--context-pct` or launch flags), rendered as a percentage such as `72%`. Omitted when unknown and cleared with the agent.
+- `context_pct` — context window usage reported with `herdr pane report-metadata --context-pct`, rendered as a percentage such as `72%`. Never read from the terminal screen. Omitted when unknown and cleared with the agent.
 - `$name` — custom pane metadata named `name`. Custom tokens keep their `$` prefix, so a custom token named `model` (`$model`) still reads `--token model=...` metadata and stays independent of the `model` built-in.
 
 Space rows accept these built-in tokens:
