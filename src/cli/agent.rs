@@ -474,31 +474,105 @@ fn wait_for_agent_ready(
     expected_name: Option<&str>,
     request_id: &str,
 ) -> std::io::Result<Result<serde_json::Value, serde_json::Value>> {
+    wait_for_agent_ready_with(
+        poll_target,
+        fallback_pane_id,
+        timeout,
+        AGENT_START_POLL_INTERVAL,
+        expected_kind,
+        expected_terminal_id,
+        expected_name,
+        request_id,
+        |target, req_id, first_poll| {
+            if first_poll {
+                resolve_agent_target(target, req_id)
+            } else {
+                resolve_agent_target_unchecked(target, req_id)
+            }
+        },
+        |target, req_id| {
+            super::send_request_unchecked(&Request {
+                id: format!("{req_id}:explain"),
+                method: Method::AgentExplain(AgentTarget {
+                    target: target.to_owned(),
+                    metadata_only: false,
+                }),
+            })
+        },
+    )
+}
+
+fn grok_explain_ready_outcome(
+    explain_response: &serde_json::Value,
+    agent: &serde_json::Value,
+    display_target: &str,
+    request_id: &str,
+) -> Option<Result<serde_json::Value, serde_json::Value>> {
+    let explain = &explain_response["result"]["explain"];
+    if explain.is_null() {
+        return None;
+    }
+    let state = explain["state"].as_str();
+    let visible_idle = explain["visible_idle"].as_bool() == Some(true);
+    let visible_blocker = explain["visible_blocker"].as_bool() == Some(true);
+    let visible_working = explain["visible_working"].as_bool() == Some(true);
+
+    if state == Some("blocked") || visible_blocker {
+        return Some(Err(cli_agent_error(
+            request_id,
+            "agent_not_ready",
+            format!(
+                "agent {display_target} is blocked during startup and is not ready for prompts"
+            ),
+        )));
+    }
+    if state == Some("idle") && visible_idle && !visible_blocker && !visible_working {
+        return Some(Ok(agent.clone()));
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_for_agent_ready_with<G, E>(
+    poll_target: &str,
+    fallback_pane_id: &str,
+    timeout: Duration,
+    poll_interval: Duration,
+    expected_kind: &str,
+    expected_terminal_id: &str,
+    expected_name: Option<&str>,
+    request_id: &str,
+    mut get_agent: G,
+    mut explain_agent: E,
+) -> std::io::Result<Result<serde_json::Value, serde_json::Value>>
+where
+    G: FnMut(&str, &str, bool) -> std::io::Result<serde_json::Value>,
+    E: FnMut(&str, &str) -> std::io::Result<serde_json::Value>,
+{
     let deadline = Instant::now().checked_add(timeout);
     let mut first_poll = true;
     loop {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             // Let the server reconcile its matching startup deadline before
             // returning so the pending name is immediately reusable.
-            let _ = resolve_agent_target_unchecked(poll_target, &format!("{request_id}:timeout"));
+            let _ = get_agent(poll_target, &format!("{request_id}:timeout"), false);
             return Ok(Err(agent_wait_timeout_with_request(request_id)));
         }
-        let mut response = if first_poll {
-            first_poll = false;
-            resolve_agent_target(poll_target, request_id)?
-        } else {
-            resolve_agent_target_unchecked(poll_target, request_id)?
-        };
+        let is_first = first_poll;
+        first_poll = false;
+        let mut active_target = poll_target;
+        let mut response = get_agent(poll_target, request_id, is_first)?;
         if response.get("error").is_some() {
-            response = resolve_agent_target_unchecked(fallback_pane_id, request_id)?;
+            active_target = fallback_pane_id;
+            response = get_agent(fallback_pane_id, request_id, false)?;
             if response.get("error").is_some() {
-                std::thread::sleep(AGENT_START_POLL_INTERVAL);
+                std::thread::sleep(poll_interval);
                 continue;
             }
         }
         let agent = &response["result"]["agent"];
-        let identity_lost =
-            || agent_name_lost_error(request_id, expected_name.unwrap_or(fallback_pane_id));
+        let display_target = expected_name.unwrap_or(fallback_pane_id);
+        let identity_lost = || agent_name_lost_error(request_id, display_target);
         let outcome = if agent["terminal_id"].as_str() != Some(expected_terminal_id) {
             Some(Err(identity_lost()))
         } else if let Some(actual) = agent["agent"]
@@ -518,8 +592,7 @@ fn wait_for_agent_ready(
                     request_id,
                     "agent_not_ready",
                     format!(
-                        "agent {} is blocked during startup and is not ready for prompts",
-                        expected_name.unwrap_or(fallback_pane_id)
+                        "agent {display_target} is blocked during startup and is not ready for prompts"
                     ),
                 ))),
                 Some("unknown")
@@ -527,6 +600,17 @@ fn wait_for_agent_ready(
                         && agent["interactive_ready"].as_bool() == Some(true) =>
                 {
                     Some(Ok(agent.clone()))
+                }
+                Some("unknown") if expected_kind == "grok" => {
+                    match explain_agent(active_target, request_id) {
+                        Ok(explain_resp) => grok_explain_ready_outcome(
+                            &explain_resp,
+                            agent,
+                            display_target,
+                            request_id,
+                        ),
+                        Err(_) => None,
+                    }
                 }
                 Some("working" | "unknown") => None,
                 Some("exited") => Some(Err(cli_agent_error(
@@ -550,7 +634,7 @@ fn wait_for_agent_ready(
         if let Some(outcome) = outcome {
             return Ok(outcome);
         }
-        std::thread::sleep(AGENT_START_POLL_INTERVAL);
+        std::thread::sleep(poll_interval);
     }
 }
 
@@ -709,4 +793,145 @@ fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
         method: Method::AgentRead(params),
     })?;
     super::print_read_response(&response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent_resp(kind: &str, status: &str, interactive_ready: Option<bool>) -> serde_json::Value {
+        let mut agent = serde_json::json!({
+            "agent": kind,
+            "agent_status": status,
+            "terminal_id": "term_1",
+            "pane_id": "w1:p17",
+        });
+        if let Some(ready) = interactive_ready {
+            agent["interactive_ready"] = serde_json::json!(ready);
+        }
+        serde_json::json!({
+            "id": "cli:agent:restart",
+            "result": { "agent": agent }
+        })
+    }
+
+    fn explain_resp(
+        state: &str,
+        visible_idle: bool,
+        visible_working: bool,
+        visible_blocker: bool,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": "cli:agent:restart:explain",
+            "result": {
+                "explain": {
+                    "state": state,
+                    "visible_idle": visible_idle,
+                    "visible_working": visible_working,
+                    "visible_blocker": visible_blocker
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn grok_unknown_with_explain_idle_becomes_ready() {
+        let res = wait_for_agent_ready_with(
+            "w1:p17",
+            "w1:p17",
+            Duration::from_millis(50),
+            Duration::from_millis(1),
+            "grok",
+            "term_1",
+            None,
+            "cli:agent:restart",
+            |_, _, _| Ok(agent_resp("grok", "unknown", None)),
+            |_, _| Ok(explain_resp("idle", true, false, false)),
+        )
+        .unwrap();
+        let agent = res.expect("grok with unknown + explain idle should succeed");
+        assert_eq!(agent["agent"].as_str(), Some("grok"));
+        assert_eq!(agent["terminal_id"].as_str(), Some("term_1"));
+    }
+
+    #[test]
+    fn grok_unknown_with_explain_working_keeps_waiting_and_times_out() {
+        let res = wait_for_agent_ready_with(
+            "w1:p17",
+            "w1:p17",
+            Duration::from_millis(20),
+            Duration::from_millis(2),
+            "grok",
+            "term_1",
+            None,
+            "cli:agent:restart",
+            |_, _, _| Ok(agent_resp("grok", "unknown", None)),
+            |_, _| Ok(explain_resp("working", false, true, false)),
+        )
+        .unwrap();
+        let err = res.expect_err("grok with explain working must time out");
+        assert_eq!(err["error"]["code"].as_str(), Some("timeout"));
+    }
+
+    #[test]
+    fn grok_unknown_with_explain_blocked_fails_immediately() {
+        let res = wait_for_agent_ready_with(
+            "w1:p17",
+            "w1:p17",
+            Duration::from_millis(50),
+            Duration::from_millis(1),
+            "grok",
+            "term_1",
+            None,
+            "cli:agent:restart",
+            |_, _, _| Ok(agent_resp("grok", "unknown", None)),
+            |_, _| Ok(explain_resp("blocked", false, false, true)),
+        )
+        .unwrap();
+        let err = res.expect_err("grok with explain blocked must fail");
+        assert_eq!(err["error"]["code"].as_str(), Some("agent_not_ready"));
+    }
+
+    #[test]
+    fn grok_unknown_with_explain_idle_and_visible_blocker_still_fails() {
+        let res = wait_for_agent_ready_with(
+            "w1:p17",
+            "w1:p17",
+            Duration::from_millis(50),
+            Duration::from_millis(1),
+            "grok",
+            "term_1",
+            None,
+            "cli:agent:restart",
+            |_, _, _| Ok(agent_resp("grok", "unknown", None)),
+            |_, _| Ok(explain_resp("idle", true, false, true)),
+        )
+        .unwrap();
+        let err = res.expect_err("grok with visible_blocker=true must not succeed");
+        assert_eq!(err["error"]["code"].as_str(), Some("agent_not_ready"));
+    }
+
+    #[test]
+    fn non_grok_unknown_does_not_use_grok_explain_fallback() {
+        let mut explain_called = false;
+        let res = wait_for_agent_ready_with(
+            "w1:p1",
+            "w1:p1",
+            Duration::from_millis(15),
+            Duration::from_millis(2),
+            "claude",
+            "term_1",
+            None,
+            "cli:agent:restart",
+            |_, _, _| Ok(agent_resp("claude", "unknown", Some(false))),
+            |_, _| {
+                explain_called = true;
+                Ok(explain_resp("idle", true, false, false))
+            },
+        )
+        .unwrap();
+        assert!(!explain_called);
+        let err = res.expect_err("non-grok unknown must still time out");
+        assert_eq!(err["error"]["code"].as_str(), Some("timeout"));
+    }
 }
