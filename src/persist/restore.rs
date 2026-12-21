@@ -11,7 +11,7 @@ use crate::events::AppEvent;
 use crate::layout::{Node, PaneId, TileLayout};
 use crate::pane::{PaneLaunchEnv, PaneState};
 use crate::render_signal::RenderSignal;
-use crate::terminal::{TerminalId, TerminalRuntime, TerminalState};
+use crate::terminal::{valid_agent_name, TerminalId, TerminalRuntime, TerminalState};
 use crate::workspace::Workspace;
 
 use super::snapshot::{
@@ -313,7 +313,15 @@ fn restore_with_imports_and_failures(
                     if terminal.pane_name.as_ref() != Some(name)
                         && !restored_names.insert(name.clone())
                     {
-                        warn!(%name, "ignoring duplicate saved agent name");
+                        if let Some(kind) = terminal.managed_agent_kind() {
+                            warn!(
+                                %name,
+                                managed_agent_kind = crate::detect::agent_label(kind),
+                                "discarding duplicate saved agent name and its managed agent association"
+                            );
+                        } else {
+                            warn!(%name, "ignoring duplicate saved agent name");
+                        }
                         terminal.clear_agent_name();
                     }
                 }
@@ -455,17 +463,33 @@ fn restore_workspace(
     )
 }
 
+fn validated_saved_name(name: Option<&str>, field: &str) -> Option<String> {
+    let name = name?;
+    if valid_agent_name(name) {
+        Some(name.to_owned())
+    } else {
+        warn!(
+            %field,
+            ?name,
+            "discarding invalid saved name (expected [a-z][a-z0-9_-]{{0,31}})"
+        );
+        None
+    }
+}
+
 fn unavailable_restored_terminal(
     pane: Option<&super::snapshot::PaneSnapshot>,
+    pane_name: Option<String>,
+    agent_name: Option<String>,
     cwd: PathBuf,
     reason: String,
 ) -> TerminalState {
     warn!(cwd = %cwd.display(), reason = %reason, "preserving unavailable restored pane");
     let mut terminal = TerminalState::new(TerminalId::alloc(), cwd);
     terminal.restore_error = Some(reason);
+    terminal.pane_name = pane_name;
     if let Some(pane) = pane {
         terminal.manual_label = pane.label.clone();
-        terminal.pane_name = pane.pane_name.clone();
         if let Some(argv) = pane.launch_argv.clone() {
             terminal.set_launch_argv(argv);
         }
@@ -477,13 +501,13 @@ fn unavailable_restored_terminal(
             terminal.restore_reported_resume(reported_resume_from_snapshot(resume));
         }
         match (
-            pane.agent_name.as_ref(),
+            agent_name,
             pane.managed_agent_kind
                 .as_deref()
                 .and_then(crate::detect::parse_canonical_agent_label),
         ) {
-            (Some(name), Some(agent)) => terminal.restore_managed_agent(name.clone(), agent),
-            (Some(name), None) => terminal.set_agent_name(name.clone()),
+            (Some(name), Some(agent)) => terminal.restore_managed_agent(name, agent),
+            (Some(name), None) => terminal.set_agent_name(name),
             _ => {}
         }
     }
@@ -533,6 +557,10 @@ fn restore_tab(
     for id in &pane_ids {
         let old_id = reverse_id_map.get(id);
         let saved_pane = old_id.and_then(|old_id| snap.panes.get(old_id));
+        let saved_pane_name = saved_pane
+            .and_then(|pane| validated_saved_name(pane.pane_name.as_deref(), "pane_name"));
+        let saved_agent_name = saved_pane
+            .and_then(|pane| validated_saved_name(pane.agent_name.as_deref(), "agent_name"));
         let saved_cwd = saved_pane
             .map(|p| p.cwd.clone())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
@@ -542,6 +570,8 @@ fn restore_tab(
         if !has_import && !cwd.is_dir() {
             let terminal = unavailable_restored_terminal(
                 saved_pane,
+                saved_pane_name,
+                saved_agent_name,
                 cwd,
                 "Saved directory is unavailable. Restore the directory and restart this session."
                     .into(),
@@ -552,8 +582,6 @@ fn restore_tab(
         }
 
         let saved_label = saved_pane.and_then(|p| p.label.clone());
-        let saved_pane_name = saved_pane.and_then(|p| p.pane_name.clone());
-        let saved_agent_name = saved_pane.and_then(|p| p.agent_name.clone());
         let saved_managed_agent = saved_pane
             .and_then(|pane| pane.managed_agent_kind.as_deref())
             .and_then(crate::detect::parse_canonical_agent_label);
@@ -846,7 +874,10 @@ fn restore_tab(
                 );
                 if !was_imported {
                     let terminal = unavailable_restored_terminal(
-                        saved_pane, cwd,
+                        saved_pane,
+                        saved_pane_name,
+                        saved_agent_name,
+                        cwd,
                         format!("Could not start the saved shell: {e}. Fix the shell configuration and restart this session."),
                     );
                     panes.insert(*id, PaneState::new(terminal.id.clone()));
@@ -2058,6 +2089,74 @@ mod tests {
             api_rx,
             crate::api::EventHub::default(),
         )
+    }
+
+    #[tokio::test]
+    async fn restore_only_routes_valid_saved_names() {
+        let mut app = pane_name_test_app();
+        let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        for (pane_name, agent_name, expected) in [
+            (Some("Uppercase"), "Uppercase", (None, None)),
+            (Some("with space"), "with space", (None, None)),
+            (
+                Some("abcdefghijklmnopqrstuvwxyz01234-_"),
+                "abcdefghijklmnopqrstuvwxyz01234-_",
+                (None, None),
+            ),
+            (
+                Some("abcdefghijklmnopqrstuvwxyz0123-_"),
+                "worker-2",
+                (Some("abcdefghijklmnopqrstuvwxyz0123-_"), Some("worker-2")),
+            ),
+            (None, "legacy-worker", (None, Some("legacy-worker"))),
+        ] {
+            let snapshot = single_pane_session(super::super::snapshot::PaneSnapshot {
+                cwd: cwd.clone(),
+                label: None,
+                pane_name: pane_name.map(str::to_owned),
+                agent_name: Some(agent_name.into()),
+                managed_agent_kind: None,
+                agent_session: None,
+                agent_resume: None,
+                launch_argv: None,
+                pinned: false,
+            });
+            let bytes = serde_json::to_string(&snapshot).unwrap();
+            let snapshot = super::super::snapshot::parse_snapshot(&bytes).unwrap();
+            let (workspaces, terminals, _) = restore(
+                &snapshot,
+                None,
+                24,
+                80,
+                0,
+                test_restore_shell(),
+                crate::config::ShellModeConfig::NonLogin,
+                false,
+                app.event_tx.clone(),
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            );
+            app.state.workspaces = workspaces;
+            app.state.terminals = terminals;
+            let terminal = app.state.terminals.values().next().unwrap();
+            assert_eq!(
+                (
+                    terminal.pane_name.as_deref(),
+                    terminal.agent_name.as_deref()
+                ),
+                expected,
+                "saved pane name {pane_name:?}, agent name {agent_name:?}"
+            );
+            for name in pane_name.into_iter().chain([agent_name]) {
+                let routes = expected.0 == Some(name) || expected.1 == Some(name);
+                assert_eq!(
+                    app.resolve_terminal_target(name).is_ok(),
+                    routes,
+                    "{name:?}"
+                );
+                assert_eq!(app.resolve_agent_target(name).is_ok(), routes, "{name:?}");
+            }
+        }
     }
 
     #[tokio::test]
