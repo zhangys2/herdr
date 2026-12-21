@@ -360,6 +360,7 @@ impl App {
                 .map(|cwd| cwd.display().to_string()),
             restore_error: terminal.restore_error.clone(),
             label: terminal.manual_label.clone(),
+            pane_name: terminal.pane_name.clone(),
             agent: terminal.effective_agent_label().map(str::to_string),
             telemetry: presentation.telemetry,
             title: presentation.title,

@@ -352,6 +352,7 @@ herdr agent send-keys <target> <key> [key ...]
 herdr agent prompt <target> <text> [--wait] [--until STATUS]... [--timeout MS]
 herdr agent new <target> [--timeout MS]
 herdr agent rename <target> <name>|--clear
+herdr agent pane-name <target> <name>|--clear
 herdr agent focus <target>
 herdr agent wait <target> [--until STATUS]... [--timeout MS]
 herdr agent attach <target> [--takeover]
@@ -361,7 +362,9 @@ herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
 ```
 
-Agent targets are either a unique live agent name or the pane ID that currently hosts the agent. Terminal IDs and bare agent-kind labels are not agent targets. Agents started through `agent start` require a name; manually launched agents remain unnamed and use their pane ID.
+Agent targets accept a current agent name, a durable pane name, or a public pane ID. Terminal IDs and bare agent-kind labels are not agent targets. Agents started through `agent start` require a name; manually launched agents use their pane ID or durable pane name unless renamed.
+
+`agent pane-name` sets or clears a routing name on any pane, including a shell with no agent. It accepts a public pane ID, an existing pane name, or the current agent's name. Closing the pane or clearing its name releases it. Names share one namespace across panes and must match `[a-z][a-z0-9_-]{0,31}`. A conflict returns `agent_name_taken` without changing either pane. `agent get` and `agent list` include `pane_name` when set. `name` reports the current agent's own name if it has one, or the pane name otherwise. A named pane with no current agent can be inspected but cannot accept an agent prompt.
 
 `agent start` activates an existing available shell pane: the pane's interactive shell must own the foreground, with no foreground command, editor, or agent running. Topology must be created separately. Names are unique among live agents and must match `[a-z][a-z0-9_-]{0,31}`. The kind selects Herdr's canonical interactive executable, while arguments after `--` are passed to that executable. Supported kinds are `pi`, `claude`, `codex`, `gemini`, `cursor`, `devin`, `agy`, `cline`, `omp`, `mastracode`, `opencode`, `copilot`, `kimi`, `kiro`, `droid`, `amp`, `grok`, `hermes`, `kilo`, `qodercli`, `qwen`, `letta`, `maki`, `muse`, and `vibe`. A name follows the current pane occupant and is cleared when that agent exits, is released, or is replaced. Temporary detection uncertainty does not clear it.
 

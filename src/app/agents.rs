@@ -119,12 +119,7 @@ impl App {
             }
         }
 
-        let Some(terminal) = self
-            .state
-            .terminals
-            .values_mut()
-            .find(|terminal| terminal.id.to_string() == resolved.terminal_id)
-        else {
+        let Some(terminal) = self.state.terminals.get_mut(resolved.terminal_id.as_str()) else {
             return Err(AgentRenameError::Target(TerminalTargetError::NotFound {
                 target: target.to_string(),
             }));
@@ -150,6 +145,54 @@ impl App {
             })
     }
 
+    pub(super) fn set_pane_name(
+        &mut self,
+        target: &str,
+        name: Option<String>,
+    ) -> Result<crate::api::schema::PaneInfo, AgentRenameError> {
+        let not_found = || {
+            AgentRenameError::Target(TerminalTargetError::NotFound {
+                target: target.into(),
+            })
+        };
+        let (ws_idx, pane_id) = if let Some(pane) = self.parse_current_public_pane_id(target) {
+            pane
+        } else {
+            let resolved = self
+                .resolve_agent_target(target)
+                .map_err(AgentRenameError::Target)?;
+            (resolved.ws_idx, resolved.pane_id)
+        };
+        let terminal_id = self.state.workspaces[ws_idx]
+            .terminal_id(pane_id)
+            .ok_or_else(not_found)?;
+        if let Some(name) = name.as_deref() {
+            if !valid_agent_name(name) {
+                return Err(AgentRenameError::InvalidName);
+            }
+            let candidates = self.agent_name_conflicts(name, terminal_id.as_str());
+            if !candidates.is_empty() {
+                return Err(AgentRenameError::DuplicateName {
+                    name: name.into(),
+                    candidates,
+                });
+            }
+        }
+
+        let terminal = self
+            .state
+            .terminals
+            .get_mut(terminal_id)
+            .ok_or_else(not_found)?;
+        if terminal.pane_name != name {
+            terminal.pane_name = name;
+            self.state.mark_session_dirty();
+            self.schedule_session_save();
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
+        self.pane_info(ws_idx, pane_id).ok_or_else(not_found)
+    }
+
     pub(super) fn start_agent(
         &mut self,
         params: AgentStartParams,
@@ -170,23 +213,28 @@ impl App {
         }
         let persisted_agent_session =
             crate::agent_resume::persisted_session_from_launch_args(kind, &params.args);
-        let conflicts = self.agent_name_conflicts(&name, "");
+        let target =
+            self.parse_current_public_pane_id(&params.pane_id)
+                .and_then(|(ws_idx, pane_id)| {
+                    let terminal_id = self.state.workspaces[ws_idx].terminal_id(pane_id)?;
+                    Some((ws_idx, pane_id, terminal_id))
+                });
+        let except_terminal_id = target
+            .and_then(|(_, _, id)| self.state.terminals.get(id))
+            .filter(|terminal| terminal.agent_name.as_deref() != Some(name.as_str()))
+            .map_or("", |terminal| terminal.id.as_str());
+        let conflicts = self.agent_name_conflicts(&name, except_terminal_id);
         if !conflicts.is_empty() {
             return Err(AgentStartError::DuplicateName {
                 name,
                 candidates: conflicts,
             });
         }
-        let Some((ws_idx, pane_id)) = self.parse_current_public_pane_id(&params.pane_id) else {
+
+        let Some((ws_idx, pane_id, terminal_id)) = target else {
             return Err(AgentStartError::TargetNotFound(params.pane_id));
         };
-        let terminal_id = self
-            .state
-            .workspaces
-            .get(ws_idx)
-            .and_then(|workspace| workspace.terminal_id(pane_id))
-            .cloned()
-            .ok_or_else(|| AgentStartError::TargetNotFound(params.pane_id.clone()))?;
+        let terminal_id = terminal_id.clone();
         let terminal = self
             .state
             .terminals
@@ -606,13 +654,17 @@ impl App {
         let ws = self.state.workspaces.get(ws_idx)?;
         let pane_state = ws.pane_state(pane_id)?;
         let terminal = self.state.terminals.get(&pane_state.attached_terminal_id)?;
-        if !terminal.is_agent_terminal() {
+        if !terminal.is_agent_terminal() && terminal.pane_name.is_none() {
             return None;
         }
         let pane = self.pane_metadata(ws_idx, pane_id)?;
         Some(crate::api::schema::AgentInfo {
             terminal_id: pane.terminal_id,
-            name: terminal.agent_name.clone(),
+            name: terminal
+                .agent_name
+                .clone()
+                .or_else(|| pane.pane_name.clone()),
+            pane_name: pane.pane_name,
             agent: pane.agent,
             telemetry: pane.telemetry,
             title: pane.title,
@@ -648,11 +700,9 @@ impl App {
         name: &str,
         except_terminal_id: &str,
     ) -> Vec<crate::api::schema::AgentInfo> {
-        self.collect_agent_infos()
-            .into_iter()
-            .filter(|agent| {
-                agent.name.as_deref() == Some(name) && agent.terminal_id != except_terminal_id
-            })
+        self.named_terminal_targets(name)
+            .filter(|target| target.terminal_id != except_terminal_id)
+            .filter_map(|target| self.agent_info(target.ws_idx, target.pane_id))
             .collect()
     }
 }

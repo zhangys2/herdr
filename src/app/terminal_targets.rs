@@ -49,8 +49,22 @@ impl App {
             }
         }
 
-        let agent_matches: Vec<_> = self
-            .terminal_targets()
+        let targets = self.terminal_targets();
+        let pane_name_matches: Vec<_> = targets
+            .iter()
+            .filter(|candidate| {
+                self.state
+                    .terminals
+                    .get(candidate.terminal_id.as_str())
+                    .is_some_and(|terminal| terminal.pane_name.as_deref() == Some(target))
+            })
+            .cloned()
+            .collect();
+        if let Some(resolved) = self.single_terminal_match(target, pane_name_matches)? {
+            return Ok(resolved);
+        }
+
+        let agent_matches: Vec<_> = targets
             .into_iter()
             .filter(|candidate| {
                 self.state
@@ -84,16 +98,7 @@ impl App {
             }
         }
 
-        let name_matches: Vec<_> = self
-            .terminal_targets()
-            .into_iter()
-            .filter(|candidate| {
-                self.state
-                    .terminals
-                    .get(candidate.terminal_id.as_str())
-                    .is_some_and(|terminal| terminal.agent_name.as_deref() == Some(target))
-            })
-            .collect();
+        let name_matches = self.named_terminal_targets(target).collect();
         if let Some(resolved) = self.single_terminal_match(target, name_matches)? {
             return Ok(resolved);
         }
@@ -103,11 +108,25 @@ impl App {
         })
     }
 
+    pub(super) fn named_terminal_targets<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = TerminalTarget> + 'a {
+        self.terminal_targets()
+            .into_iter()
+            .filter(move |candidate| {
+                self.state
+                    .terminals
+                    .get(candidate.terminal_id.as_str())
+                    .is_some_and(|terminal| terminal.matches_agent_name(name))
+            })
+    }
+
     fn target_is_agent(&self, target: &TerminalTarget) -> bool {
         self.state
             .terminals
             .get(target.terminal_id.as_str())
-            .is_some_and(|terminal| terminal.is_agent_terminal())
+            .is_some_and(|terminal| terminal.is_agent_terminal() || terminal.pane_name.is_some())
     }
 
     fn single_terminal_match(

@@ -227,6 +227,7 @@ fn reply_to_probe(request: ApiRequestMessage) {
                 foreground_cwd: None,
                 restore_error: None,
                 label: None,
+                pane_name: None,
                 agent: Some("pi".into()),
                 title: None,
                 terminal_title: None,

@@ -3,8 +3,8 @@ use std::time::Duration;
 use bytes::Bytes;
 
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentRenameParams, AgentRestartParams, AgentSendKeysParams,
-    AgentStartParams, AgentTarget, PaneReadResult, ResponseResult,
+    AgentNewParams, AgentPaneNameParams, AgentPromptParams, AgentRenameParams, AgentRestartParams,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, PaneReadResult, ResponseResult,
 };
 use crate::app::App;
 
@@ -68,6 +68,17 @@ impl App {
         };
 
         encode_success(id, ResponseResult::AgentInfo { agent })
+    }
+
+    pub(super) fn handle_agent_pane_name(
+        &mut self,
+        id: String,
+        params: AgentPaneNameParams,
+    ) -> String {
+        match self.set_pane_name(&params.target, params.name) {
+            Ok(pane) => encode_success(id, ResponseResult::PaneInfo { pane }),
+            Err(err) => encode_error_body(id, self.agent_rename_error_body(err)),
+        }
     }
 
     pub(super) fn handle_agent_start(&mut self, id: String, params: AgentStartParams) -> String {
@@ -1353,6 +1364,169 @@ mod tests {
                 Some("shell-pane")
             );
         }
+    }
+
+    fn pane_name_request(app: &mut App, target: &str, name: Option<&str>) -> serde_json::Value {
+        agent_request(
+            app,
+            crate::api::schema::Method::AgentPaneName(AgentPaneNameParams {
+                target: target.into(),
+                name: name.map(str::to_owned),
+            }),
+        )
+    }
+
+    fn agent_request(app: &mut App, method: crate::api::schema::Method) -> serde_json::Value {
+        let result = app.handle_api_request(crate::api::schema::Request {
+            id: "req".into(),
+            method,
+        });
+        serde_json::from_str(&result).unwrap()
+    }
+
+    #[test]
+    fn pane_name_routes_to_the_new_agent_and_can_be_cleared_at_the_shell() {
+        use crate::api::schema::Method;
+
+        let mut app = app_with_agent();
+        let pane = app.state.workspaces[0].tabs[0].root_pane;
+        let terminal_id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
+        let target = app.public_pane_id(0, pane).unwrap();
+        let get = || {
+            Method::AgentGet(AgentTarget {
+                target: "coord".into(),
+                metadata_only: true,
+            })
+        };
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.set_manual_label("display".into());
+        terminal.set_detected_state(Some(Agent::Antigravity), AgentState::Working);
+        terminal.set_agent_name("agy-run".into());
+
+        let response = pane_name_request(&mut app, "agy-run", Some("coord"));
+        assert_eq!(response["result"]["pane"]["label"], "display");
+        let response = agent_request(&mut app, get());
+        assert_eq!(response["result"]["agent"]["name"], "agy-run");
+        assert_eq!(response["result"]["agent"]["pane_name"], "coord");
+        assert_eq!(response["result"]["agent"]["agent"], "agy");
+
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        let response = agent_request(&mut app, get());
+        assert_eq!(response["result"]["agent"]["pane_id"], target);
+        assert_eq!(response["result"]["agent"]["name"], "coord");
+        assert_eq!(response["result"]["agent"]["agent"], "claude");
+
+        app.state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .clear_agent_runtime_identity_after_respawn();
+        let agents = agent_request(&mut app, Method::AgentList(Default::default()));
+        assert_eq!(agents["result"]["agents"][0]["pane_name"], "coord");
+        assert_eq!(
+            agent_request(&mut app, get())["result"]["agent"]["agent_status"],
+            "unknown"
+        );
+        let send = agent_request(
+            &mut app,
+            Method::AgentSendKeys(AgentSendKeysParams {
+                target: "coord".into(),
+                keys: vec!["enter".into()],
+            }),
+        );
+        assert_eq!(send["error"]["code"], "agent_not_ready");
+
+        let cleared = pane_name_request(&mut app, "coord", None);
+        assert_eq!(cleared["result"]["pane"]["pane_id"], target);
+        assert!(cleared["result"]["pane"].get("pane_name").is_none());
+        assert_eq!(
+            agent_request(&mut app, get())["error"]["code"],
+            "agent_not_found"
+        );
+    }
+
+    #[tokio::test]
+    async fn pane_names_share_the_agent_namespace_without_reserving_the_owning_pane() {
+        use crate::api::schema::Method;
+
+        let mut app = app_with_agent();
+        let second_tab = app.state.workspaces[0].test_add_tab(Some("second"));
+        app.state.ensure_test_terminals();
+        let first = app.state.workspaces[0].tabs[0].root_pane;
+        let second = app.state.workspaces[0].tabs[second_tab].root_pane;
+        let first_id = app.state.workspaces[0].terminal_id(first).unwrap().clone();
+        let second_id = app.state.workspaces[0].terminal_id(second).unwrap().clone();
+        let first_target = app.public_pane_id(0, first).unwrap();
+        let second_target = app.public_pane_id(0, second).unwrap();
+        let terminal = app.state.terminals.get_mut(&second_id).unwrap();
+        terminal.set_detected_state(Some(Agent::Pi), AgentState::Idle);
+        terminal.set_agent_name("worker".into());
+
+        assert_eq!(
+            pane_name_request(&mut app, &first_target, Some("worker"))["error"]["code"],
+            "agent_name_taken"
+        );
+        assert_eq!(
+            pane_name_request(&mut app, &first_target, Some("Bad name"))["error"]["code"],
+            "invalid_agent_name"
+        );
+        assert_eq!(
+            pane_name_request(&mut app, &first_target, Some("coord"))["result"]["pane"]
+                ["pane_name"],
+            "coord"
+        );
+        assert_eq!(
+            pane_name_request(&mut app, &second_target, Some("coord"))["error"]["code"],
+            "agent_name_taken"
+        );
+        let rename = agent_request(
+            &mut app,
+            Method::AgentRename(AgentRenameParams {
+                target: "worker".into(),
+                name: Some("coord".into()),
+            }),
+        );
+        assert_eq!(rename["error"]["code"], "agent_name_taken");
+        assert_eq!(
+            app.state.terminals[&second_id].agent_name.as_deref(),
+            Some("worker")
+        );
+
+        let start = |pane_id: String| {
+            Method::AgentStart(AgentStartParams {
+                name: "coord".into(),
+                kind: "pi".into(),
+                pane_id,
+                args: Vec::new(),
+                timeout_ms: None,
+            })
+        };
+        app.state
+            .terminals
+            .get_mut(&second_id)
+            .unwrap()
+            .clear_agent_runtime_identity_after_respawn();
+        assert_eq!(
+            agent_request(&mut app, start(second_target))["error"]["code"],
+            "agent_name_taken"
+        );
+
+        app.state.terminals.get_mut(&first_id).unwrap().cwd = std::env::current_dir().unwrap();
+        let (runtime, _input) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        app.terminal_runtimes.insert(first_id, runtime);
+        let started = agent_request(&mut app, start(first_target.clone()));
+        assert_eq!(started["result"]["agent"]["name"], "coord", "{started}");
+        assert_eq!(started["result"]["agent"]["launch_pending"], true);
+        assert_eq!(app.resolve_agent_target("coord").unwrap().pane_id, first);
+        assert_eq!(
+            agent_request(&mut app, start(first_target))["error"]["code"],
+            "agent_name_taken"
+        );
+        app.state.assert_invariants_for_test();
     }
 
     #[tokio::test]

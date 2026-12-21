@@ -253,7 +253,7 @@ pub(super) fn agent_new(
                         &current,
                         &before.terminal_id,
                         &before.pane_id,
-                        before.name.as_deref().filter(|name| *name == target),
+                        before.matches_name(&target).then_some(target.as_str()),
                         before.agent.as_deref(),
                     ) =>
                 {
@@ -287,7 +287,7 @@ pub(super) fn agent_new(
         &submitted,
         &before.terminal_id,
         &before.pane_id,
-        before.name.as_deref().filter(|name| *name == target),
+        before.matches_name(&target).then_some(target.as_str()),
         before.agent.as_deref(),
     ) {
         return agent_wait_not_running(request_id).map(Some);
@@ -469,7 +469,9 @@ pub(super) fn prompt_agent(
         &prompted,
         &before_prompt.terminal_id,
         &before_prompt.pane_id,
-        before_prompt.name.as_deref().filter(|name| *name == target),
+        before_prompt
+            .matches_name(&target)
+            .then_some(target.as_str()),
         before_prompt.agent.as_deref(),
     ) {
         return agent_wait_not_running(request_id).map(Some);
@@ -633,7 +635,9 @@ fn wait_for_resolved_agent(
             &agent,
             &expected.terminal_id,
             &expected.pane_id,
-            expected.name.as_deref().filter(|name| *name == wait.target),
+            expected
+                .matches_name(&wait.target)
+                .then_some(wait.target.as_str()),
             expected.agent.as_deref(),
         ) {
             return Ok(ProbeOutcome::Response(agent_wait_not_running(
@@ -986,7 +990,7 @@ fn agent_wait_identity_matches(
 ) -> bool {
     agent.terminal_id == expected_terminal_id
         && agent.pane_id == expected_pane_id
-        && expected_name.is_none_or(|name| agent.name.as_deref() == Some(name))
+        && expected_name.is_none_or(|name| agent.matches_name(name))
         && match (expected_agent, agent.agent.as_deref()) {
             (Some(expected), Some(current)) => expected == current,
             (Some(_), None) => agent.name.is_some(),

@@ -1,14 +1,14 @@
 use clap::{ArgGroup, ArgMatches, Command};
 
 use crate::api::schema::agents::{
-    AgentNewProjection, AgentPromptProjection, AgentPromptWaitProjection, AgentReadProjection,
-    AgentRenameProjection, AgentRestartProjection, AgentSendKeysProjection, AgentStartProjection,
-    AgentWaitProjection,
+    AgentNewProjection, AgentPaneNameProjection, AgentPromptProjection, AgentPromptWaitProjection,
+    AgentReadProjection, AgentRenameProjection, AgentRestartProjection, AgentSendKeysProjection,
+    AgentStartProjection, AgentWaitProjection,
 };
 use crate::api::schema::{
-    AgentNewParams, AgentPromptParams, AgentReadParams, AgentRenameParams, AgentRestartParams,
-    AgentSendKeysParams, AgentStartParams, AgentStatus, AgentTarget, AgentWaitParams, ReadFormat,
-    ReadSource, READ_FORMATS, READ_SOURCES,
+    AgentNewParams, AgentPaneNameParams, AgentPromptParams, AgentReadParams, AgentRenameParams,
+    AgentRestartParams, AgentSendKeysParams, AgentStartParams, AgentStatus, AgentTarget,
+    AgentWaitParams, ReadFormat, ReadSource, READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::optional_text;
 use crate::cli::projection::{
@@ -249,6 +249,7 @@ pub(crate) enum Operation {
     Read(AgentReadParams),
     SendKeys(AgentSendKeysParams),
     Rename(AgentRenameParams),
+    PaneName(AgentPaneNameParams),
     Restart(AgentRestartParams),
     Wait(AgentWaitParams),
     Prompt(AgentPromptParams),
@@ -288,6 +289,9 @@ pub(crate) fn command() -> Command {
         .subcommand(leaf("rename", AgentRenameProjection::arguments(), "Rename an agent")
             .override_usage("herdr agent rename <TARGET> <NAME>|--clear")
             .group(ArgGroup::new("rename").args(["name", "clear"]).required(true)))
+        .subcommand(leaf("pane-name", AgentPaneNameProjection::arguments(), "Set or clear a durable pane name for routing to its agent")
+            .override_usage("herdr agent pane-name <TARGET> <NAME>|--clear")
+            .group(ArgGroup::new("pane_name").args(["name", "clear"]).required(true)))
         .subcommand(leaf("wait", AgentWaitProjection::arguments(), "Wait until an agent reaches one of the requested states")
             .override_usage("herdr agent wait <TARGET> [OPTIONS]")
             .after_help("Without --until, matches idle, done, or blocked. Use --until unknown or --until exited explicitly when needed. Without --timeout, waits indefinitely. With --wait-children, idle and done also wait for active child processes to exit; blocked still returns immediately."))
@@ -323,6 +327,7 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         }
         "send-keys" => Operation::SendKeys(AgentSendKeysProjection::from_matches(matches)?),
         "rename" => Operation::Rename(AgentRenameProjection::from_matches(matches)?),
+        "pane-name" => Operation::PaneName(AgentPaneNameProjection::from_matches(matches)?),
         "wait" => Operation::Wait(AgentWaitProjection::from_matches(matches)?),
         "prompt" => {
             let mut params = AgentPromptProjection::from_matches(matches)?;

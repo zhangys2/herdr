@@ -70,6 +70,16 @@ cli_params! {
     }
 }
 
+cli_params! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct AgentPaneNameParams => AgentPaneNameProjection {
+        pub target: String => Field::new(String::new()).input(bindings::target()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub name: Option<String> => Field::new(None)
+            .input(bindings::rename_name()).input(bindings::clear_name()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentViewSetParams {
     pub source: String,
@@ -281,6 +291,8 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     #[serde(flatten)]
     pub telemetry: AgentTelemetry,
@@ -340,6 +352,10 @@ pub struct AgentInfo {
 }
 
 impl AgentInfo {
+    pub(crate) fn matches_name(&self, name: &str) -> bool {
+        self.name.as_deref() == Some(name) || self.pane_name.as_deref() == Some(name)
+    }
+
     /// The agent's structured session id, when it reported one.
     pub fn session_id(&self) -> Option<&str> {
         let session = self.agent_session.as_ref()?;
