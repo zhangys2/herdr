@@ -5048,6 +5048,21 @@ mod tests {
         assert!(terminal.agent_exited());
         assert_eq!(terminal.agent_name, None);
 
+        // /new, another turn, then a real quit with its own release.
+        let mut terminal = vibe_with_live_program_status(now);
+        terminal.release_agent_with_mutation("mistral-vibe", "vibe", Some(1));
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Working,
+                agent: Some(Agent::Vibe),
+            }),
+            later,
+        );
+        terminal.release_agent_with_mutation("mistral-vibe", "vibe", Some(2));
+        assert!(!terminal.agent_exited());
+        terminal.set_program_status_at(None, later + Duration::from_secs(1));
+        assert!(terminal.agent_exited());
+
         // The shell returns without the program withdrawing it.
         let mut terminal = vibe_with_live_program_status(now);
         terminal.release_agent_with_mutation("mistral-vibe", "vibe", Some(1));
