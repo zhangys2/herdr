@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-### Added
-- Agent sidebar rows support built-in `model` and `context_pct` tokens. They show the pane's effective agent telemetry — the model and context usage reported with `herdr pane report-metadata --model --context-pct` or taken from launch flags — rendered as the model text and a percentage such as `72%`. Both disappear when the value is unknown and are cleared when the agent exits, is released, or changes kind. Custom tokens keep their `$` prefix, so an existing `$model` or `$context_pct` custom token is unaffected.
-
 ## [0.9.5] - 2026-10-14
 
 This is a hotfix release for v0.9.4. See the v0.9.4 notes for the full feature release: https://github.com/herdrdev/herdr/releases/tag/v0.9.4
