@@ -19,6 +19,8 @@ pub(crate) enum ResolvedTokenKind {
     Pane(String),
     Agent(String),
     TerminalTitle(String),
+    Model(String),
+    ContextPct(String),
     Branch(String),
     GitStatus { ahead: usize, behind: usize },
     Custom(String),
@@ -34,6 +36,8 @@ impl ResolvedTokenKind {
             | Self::Pane(value)
             | Self::Agent(value)
             | Self::TerminalTitle(value)
+            | Self::Model(value)
+            | Self::ContextPct(value)
             | Self::Branch(value)
             | Self::Custom(value) => Some(value),
             Self::StateIcon | Self::GitStatus { .. } => None,
@@ -60,6 +64,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) agent_label: Option<&'a str>,
     pub(crate) terminal_title: Option<&'a str>,
     pub(crate) terminal_title_stripped: Option<&'a str>,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) context_pct: Option<u8>,
     pub(crate) canonical_agent: Option<crate::detect::Agent>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
 }
@@ -103,6 +109,12 @@ pub(crate) fn agent_rows(
                         AgentSidebarToken::TerminalTitleStripped => context
                             .terminal_title_stripped
                             .map(|value| ResolvedTokenKind::TerminalTitle(value.to_string())),
+                        AgentSidebarToken::Model => context
+                            .model
+                            .map(|value| ResolvedTokenKind::Model(value.to_string())),
+                        AgentSidebarToken::ContextPct => context
+                            .context_pct
+                            .map(|pct| ResolvedTokenKind::ContextPct(format!("{pct}%"))),
                         AgentSidebarToken::Custom(name) => context
                             .tokens
                             .get(name)
@@ -199,6 +211,8 @@ mod tests {
         agent_label: Option<String>,
         terminal_title: Option<String>,
         terminal_title_stripped: Option<String>,
+        model: Option<String>,
+        context_pct: Option<u8>,
         canonical_agent: Option<crate::detect::Agent>,
         tokens: std::collections::HashMap<String, String>,
     }
@@ -211,6 +225,8 @@ mod tests {
             agent_label: Some("pi".into()),
             terminal_title: None,
             terminal_title_stripped: None,
+            model: None,
+            context_pct: None,
             canonical_agent: Some(crate::detect::Agent::Pi),
             tokens: std::collections::HashMap::new(),
         }
@@ -225,6 +241,8 @@ mod tests {
             agent_label: entry.agent_label.as_deref(),
             terminal_title: entry.terminal_title.as_deref(),
             terminal_title_stripped: entry.terminal_title_stripped.as_deref(),
+            model: entry.model.as_deref(),
+            context_pct: entry.context_pct,
             canonical_agent: entry.canonical_agent,
             tokens: &entry.tokens,
         }
@@ -506,6 +524,107 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
                 ResolvedToken::unstyled(ResolvedTokenKind::Custom("custom title".into())),
             ]]
         );
+    }
+
+    #[test]
+    fn model_and_context_pct_builtins_resolve_from_effective_telemetry() {
+        let mut entry = entry();
+        entry.model = Some("opus".into());
+        entry.context_pct = Some(72);
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![
+                AgentSidebarToken::Model,
+                AgentSidebarToken::ContextPct,
+            ]],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            agent_rows(&config, context(&entry), "working"),
+            vec![vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Model("opus".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::ContextPct("72%".into())),
+            ]]
+        );
+    }
+
+    #[test]
+    fn model_and_context_pct_builtins_disappear_when_telemetry_is_unknown() {
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![
+                AgentSidebarToken::Model,
+                AgentSidebarToken::ContextPct,
+            ]],
+            ..Default::default()
+        };
+        let unknown = entry();
+
+        assert_eq!(
+            agent_rows(&config, context(&unknown), "working"),
+            Vec::<Vec<ResolvedToken>>::new()
+        );
+
+        let mut partial = entry();
+        partial.model = Some("opus".into());
+        assert_eq!(
+            agent_rows(&config, context(&partial), "working"),
+            vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Model(
+                "opus".into()
+            ))]]
+        );
+    }
+
+    #[test]
+    fn model_builtins_are_distinct_from_custom_tokens_with_the_same_name() {
+        let mut entry = entry();
+        entry.model = Some("opus".into());
+        entry.context_pct = Some(72);
+        entry.tokens.insert("model".into(), "custom model".into());
+        entry
+            .tokens
+            .insert("context_pct".into(), "custom pct".into());
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![
+                AgentSidebarToken::Model,
+                AgentSidebarToken::Custom("model".into()),
+                AgentSidebarToken::ContextPct,
+                AgentSidebarToken::Custom("context_pct".into()),
+            ]],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            agent_rows(&config, context(&entry), "working"),
+            vec![vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Model("opus".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Custom("custom model".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::ContextPct("72%".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Custom("custom pct".into())),
+            ]]
+        );
+    }
+
+    #[test]
+    fn model_and_context_pct_builtins_accept_styles_and_rules() {
+        let config: AgentsSidebarConfig = toml::from_str(
+            r##"
+rows = [[{ token = "model", fg = "#fff", rules = [{ equals = "opus", fg = "#f00" }] }, { token = "context_pct", rules = [{ equals = "72%", bold = true }] }]]
+"##,
+        )
+        .unwrap();
+        let mut entry = entry();
+        entry.model = Some("opus".into());
+        entry.context_pct = Some(72);
+
+        let rows = agent_rows(&config, context(&entry), "working");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0].kind, ResolvedTokenKind::Model("opus".into()));
+        assert_eq!(
+            rows[0][0].style.fg.unwrap().ratatui(),
+            ratatui::style::Color::Rgb(255, 0, 0)
+        );
+        assert_eq!(rows[0][1].kind, ResolvedTokenKind::ContextPct("72%".into()));
+        assert_eq!(rows[0][1].style.bold, Some(true));
     }
 
     #[test]

@@ -115,6 +115,8 @@ pub enum AgentSidebarToken {
     Agent,
     TerminalTitle,
     TerminalTitleStripped,
+    Model,
+    ContextPct,
     Custom(String),
     Styled {
         token: Box<AgentSidebarToken>,
@@ -279,6 +281,8 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
         AgentSidebarToken::Agent => "agent".into(),
         AgentSidebarToken::TerminalTitle => "terminal_title".into(),
         AgentSidebarToken::TerminalTitleStripped => "terminal_title_stripped".into(),
+        AgentSidebarToken::Model => "model".into(),
+        AgentSidebarToken::ContextPct => "context_pct".into(),
         AgentSidebarToken::Custom(name) => format!("${name}"),
         AgentSidebarToken::Styled { token, .. } => agent_token_name(token),
     }
@@ -338,6 +342,8 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
                 ("agent", Self::Agent),
                 ("terminal_title", Self::TerminalTitle),
                 ("terminal_title_stripped", Self::TerminalTitleStripped),
+                ("model", Self::Model),
+                ("context_pct", Self::ContextPct),
             ],
         )
         .map_err(serde::de::Error::custom)?;
@@ -563,6 +569,32 @@ row_gap = 3
             vec![SpaceSidebarToken::Custom("jj_status".into())]
         );
         assert_eq!(config.ui.sidebar.spaces.row_gap, 3);
+    }
+
+    #[test]
+    fn parses_model_and_context_pct_builtins_alongside_same_named_custom_tokens() {
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[ui.sidebar.agents]
+rows = [["model", "context_pct", "$model", "$context_pct"]]
+"#,
+        )
+        .expect("sidebar token config");
+
+        assert_eq!(
+            config.ui.sidebar.agents.rows[0],
+            vec![
+                AgentSidebarToken::Model,
+                AgentSidebarToken::ContextPct,
+                AgentSidebarToken::Custom("model".into()),
+                AgentSidebarToken::Custom("context_pct".into()),
+            ]
+        );
+
+        let serialized = toml::to_string(&config.ui.sidebar.agents).expect("serialize rows");
+        let roundtripped: crate::config::AgentsSidebarConfig =
+            toml::from_str(&serialized).expect("roundtrip rows");
+        assert_eq!(roundtripped.rows, config.ui.sidebar.agents.rows);
     }
 
     #[test]

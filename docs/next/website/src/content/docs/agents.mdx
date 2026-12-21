@@ -159,6 +159,8 @@ herdr pane report-metadata w1:p1 \
 
 Agent sidebar rows can also opt into `terminal_title` or `terminal_title_stripped`; neither appears in the default rows. The first shows the latest safety-normalized OSC 0/2 terminal title. The second removes one recognized leading activity or spinner glyph and following whitespace. Herdr owns these values on the server; they are ephemeral across a cold restart and remain independent of metadata titles and semantic agent state. Spinner animation can therefore update the raw title without producing a pane update when the stripped text stays the same.
 
+Rows can likewise include the `model` and `context_pct` built-ins, which show the pane's effective agent telemetry: the model reported with `herdr pane report-metadata --model` or taken from launch flags, and the context usage reported with `--context-pct`, rendered as a percentage such as `72%`. Both values disappear when unknown and are cleared when the agent exits, is released, or changes kind. Unlike `terminal_title`, they come from structured telemetry rather than the terminal screen.
+
 ## Attach directly to an agent
 
 Attach your current terminal to one agent terminal instead of the full Herdr UI:

@@ -386,7 +386,9 @@ Agent 行支持以下内置 token：
 - `agent` — 检测到或报告的智能体显示名称。
 - `terminal_title` — 经过安全规范化的最新 OSC 0/2 终端标题。
 - `terminal_title_stripped` — 从终端标题开头移除一个可识别的活动或旋转指示符字形及其后空白后的结果。
-- `$name` — 名为 `name` 的自定义窗格元数据。
+- `model` — 来自窗格有效遥测的智能体模型：通过 `herdr pane report-metadata --model` 报告，或从启动参数获取。未知时省略，并在智能体退出、释放或种类变化时清除。
+- `context_pct` — 来自同一有效遥测（`--context-pct` 或启动参数）的上下文窗口使用率，渲染为 `72%` 这样的百分比。未知时省略，并随智能体一并清除。
+- `$name` — 名为 `name` 的自定义窗格元数据。自定义 token 保留 `$` 前缀，因此名为 `model` 的自定义 token（`$model`）仍读取 `--token model=...` 元数据，与 `model` 内置 token 相互独立。
 
 Space 行支持以下内置 token：
 
@@ -451,12 +453,12 @@ claude = [
 
 覆盖项会替换 `rows`，而不是扩展它。覆盖项的键是区分大小写的规范智能体 ID，例如 `claude`、`codex` 和 `pi`。不接受 `claude-code` 等检测别名。没有覆盖项的智能体（包括自定义报告的智能体）会使用 `rows`。
 
-自定义 `$name` token 是动态值，而不是字面文本。先将 token 添加到布局，再通过脚本或插件报告其值：
+自定义 `$name` token 是动态值，而不是字面文本。先将 token 添加到布局，再通过脚本或插件报告其值。`model` 和 `context_pct` 等遥测内置 token 无需自定义 token：用 `--model` 和 `--context-pct`（均需 `--agent`）报告，并在行中添加不带前缀的内置名称：
 
 ```toml
 [ui.sidebar.agents]
 rows = [
-  ["state_icon", "agent", "$model"],
+  ["state_icon", "agent", "model", "context_pct"],
   ["$summary"],
   ["workspace", "tab"],
 ]
@@ -465,7 +467,9 @@ rows = [
 ```bash
 herdr pane report-metadata <pane_id> \
   --source my-agent-hook \
-  --token model=opus \
+  --agent pi \
+  --model opus \
+  --context-pct 72 \
   --token summary="reviewing authentication"
 ```
 
