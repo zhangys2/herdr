@@ -138,6 +138,9 @@ pub struct TerminalState {
     pub hook_authority: Option<HookAuthority>,
     program_status: Option<ProgramStatus>,
     program_status_fallback_agent_label: Option<String>,
+    /// A hook released the agent while its program status was live. The exit
+    /// counts only once that status ends without a newer one.
+    released_under_program_status: bool,
     program_status_observed_at: Option<Instant>,
     pub agent_metadata: HashMap<String, AgentMetadata>,
     pub metadata_tokens: crate::metadata_tokens::MetadataTokens,
@@ -187,6 +190,7 @@ impl TerminalState {
             hook_authority: None,
             program_status: None,
             program_status_fallback_agent_label: None,
+            released_under_program_status: false,
             program_status_observed_at: None,
             agent_metadata: HashMap::new(),
             metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
@@ -542,13 +546,17 @@ impl TerminalState {
             }
             self.program_status = Some(status);
             self.program_status_observed_at = Some(observed_at);
+            self.released_under_program_status = false;
             self.agent_exited = false;
-        } else {
+        }
+        let hook_released = self.released_under_program_status;
+        if status.is_none() {
             self.reset_program_status_at(observed_at);
         }
         let agent_released = status.is_none() && self.effective_agent_label().is_none();
         if agent_released {
             self.clear_agent_name();
+            self.agent_exited |= hook_released;
         }
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
@@ -567,6 +575,7 @@ impl TerminalState {
     fn reset_program_status_at(&mut self, observed_at: Instant) {
         self.program_status = None;
         self.program_status_fallback_agent_label = None;
+        self.released_under_program_status = false;
         self.program_status_observed_at = Some(observed_at);
     }
 
@@ -2156,8 +2165,12 @@ impl TerminalState {
             .persisted_agent_session
             .as_ref()
             .is_some_and(|session| session.source != source || session.agent != agent_label);
-        let process_owns_agent =
-            crate::detect::parse_agent_label(agent_label).is_some_and(|agent| {
+        // Vibe releases its session on /new while it keeps running. Process
+        // detection is paused under program status, so the status is the evidence
+        // that the agent is still there.
+        let program_owns_agent = self.program_status_active() && matches_current_agent;
+        let process_owns_agent = program_owns_agent
+            || crate::detect::parse_agent_label(agent_label).is_some_and(|agent| {
                 self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
             });
 
@@ -2189,6 +2202,7 @@ impl TerminalState {
         if !process_owns_agent {
             self.agent_exited = true;
         }
+        self.released_under_program_status = program_owns_agent;
         let current_session = self.current_session_identity_for_persistence();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
@@ -4988,6 +5002,62 @@ mod tests {
         });
         assert!(!terminal.full_lifecycle_hook_authority_active());
         assert_eq!(terminal.effective_agent_label(), None);
+    }
+
+    fn vibe_with_live_program_status(now: Instant) -> TerminalState {
+        let mut terminal = test_terminal();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::Vibe),
+            }),
+            now,
+        );
+        terminal.set_agent_name("coord".into());
+        assert_eq!(terminal.detected_agent, None);
+        terminal
+    }
+
+    #[test]
+    fn hook_release_does_not_exit_an_agent_whose_program_status_is_live() {
+        // Vibe releases its session on /new while the process keeps running. The
+        // detector is paused under program status, so nothing would undo an exit.
+        let now = Instant::now();
+        let mut terminal = vibe_with_live_program_status(now);
+
+        let mutation = terminal
+            .release_agent_with_mutation("mistral-vibe", "vibe", Some(1))
+            .unwrap();
+
+        assert!(!mutation.agent_released);
+        assert!(!terminal.agent_exited());
+        assert_eq!(terminal.effective_known_agent(), Some(Agent::Vibe));
+        assert_eq!(terminal.agent_name.as_deref(), Some("coord"));
+    }
+
+    #[test]
+    fn released_agent_exits_once_its_program_status_ends() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+
+        // The program withdraws its status as it quits.
+        let mut terminal = vibe_with_live_program_status(now);
+        terminal.release_agent_with_mutation("mistral-vibe", "vibe", Some(1));
+        let mutation = terminal.set_program_status_at(None, later).unwrap();
+        assert!(mutation.agent_released);
+        assert!(terminal.agent_exited());
+        assert_eq!(terminal.agent_name, None);
+
+        // The shell returns without the program withdrawing it.
+        let mut terminal = vibe_with_live_program_status(now);
+        terminal.release_agent_with_mutation("mistral-vibe", "vibe", Some(1));
+        terminal.clear_program_status_on_exit(later);
+        assert!(terminal.agent_exited());
+
+        // Without a release, a withdrawn status alone is still not an exit.
+        let mut terminal = vibe_with_live_program_status(now);
+        terminal.set_program_status_at(None, later);
+        assert!(!terminal.agent_exited());
     }
 
     #[test]
