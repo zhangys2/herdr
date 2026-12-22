@@ -1030,12 +1030,16 @@ fn spawn_basic_detection_task(
     detection_authority: Arc<AtomicU8>,
     self_reported_agent_active: Arc<AtomicBool>,
     state_events: mpsc::Sender<AppEvent>,
+    mut redetect_on_import: bool,
 ) -> (
     tokio::task::AbortHandle,
     Arc<Notify>,
     Arc<Mutex<Option<PendingAgentRelease>>>,
 ) {
     let detect_reset_notify = Arc::new(Notify::new());
+    if redetect_on_import {
+        detect_reset_notify.notify_one();
+    }
     let detect_reset = detect_reset_notify.clone();
     let pending_release = Arc::new(Mutex::new(None));
     let pending_release_for_task = pending_release.clone();
@@ -1162,6 +1166,7 @@ fn spawn_basic_detection_task(
             };
 
             if should_check_process {
+                let imported_process_probe = std::mem::take(&mut redetect_on_import);
                 last_process_check = now;
                 let had_process_probe = has_process_probe;
                 has_process_probe = true;
@@ -1219,7 +1224,9 @@ fn spawn_basic_detection_task(
                         // the evidence its own process already emitted.
                         clear_osc_evidence_for_agent_transition(&terminal, previous_agent);
                         if let Some(agent) = agent {
-                            agent_startup_grace_until = Some(now + AGENT_STARTUP_GRACE_WINDOW);
+                            // The imported process already had a screen before this probe.
+                            agent_startup_grace_until =
+                                (!imported_process_probe).then(|| now + AGENT_STARTUP_GRACE_WINDOW);
                             state = AgentState::Unknown;
                             last_visible_idle = false;
                             last_visible_blocker = false;
@@ -2431,6 +2438,7 @@ impl PaneRuntime {
     ) -> crate::handoff_runtime::HandoffRuntimeState {
         let child_pid = self.child_pid.load(Ordering::Acquire);
         let (rows, cols, cell_width_px, cell_height_px) = self.current_size.get();
+        let (terminal_title, agent_osc) = self.terminal.ghostty.handoff_osc();
         crate::handoff_runtime::HandoffRuntimeState {
             pane_id,
             child_pid,
@@ -2444,7 +2452,8 @@ impl PaneRuntime {
             },
             keyboard_protocol_ansi: self.terminal.kitty_keyboard_state_ansi(),
             input_state: self.input_state(),
-            terminal_title: self.terminal_title(),
+            terminal_title,
+            agent_osc,
             initial_history_ansi: None,
             agent_state: None,
             program_status: None,
@@ -2662,10 +2671,12 @@ impl PaneRuntime {
             keyboard_protocol_ansi,
             input_state,
             terminal_title,
+            agent_osc,
             initial_history_ansi,
-            agent_state: _,
+            agent_state,
             program_status,
         } = state;
+        let redetect_on_import = agent_state.is_none() && program_status.is_none();
         let pane_id = PaneId::from_raw(pane_id);
         use std::os::fd::FromRawFd;
 
@@ -2685,7 +2696,10 @@ impl PaneRuntime {
         let pane_terminal = GhosttyPaneTerminal::new(terminal, response_tx.clone())?;
         pane_terminal.apply_host_terminal_theme(host_terminal_theme);
         let _ = pane_terminal.apply_host_terminal_appearance(host_terminal_appearance);
-        pane_terminal.seed_terminal_title(terminal_title);
+        pane_terminal.seed_handoff_osc(
+            terminal_title,
+            if redetect_on_import { agent_osc } else { None },
+        );
         if let Some(input_state) = input_state {
             pane_terminal.seed_handoff_input_state(input_state);
         }
@@ -2808,6 +2822,7 @@ impl PaneRuntime {
             detection_authority.clone(),
             self_reported_agent_active.clone(),
             events,
+            redetect_on_import,
         );
 
         Ok(Self {
@@ -4128,6 +4143,7 @@ impl PaneRuntime {
             self.detection_authority.clone(),
             self.self_reported_agent_active.clone(),
             events,
+            false,
         );
         self.detect_handle = Some(handle);
         self.detect_reset_notify = reset;
@@ -5469,6 +5485,7 @@ mod tests {
 
         assert_eq!(pane.keyboard_protocol_flags, 5);
         assert_eq!(pane.terminal_title.as_deref(), Some("✳ 修复🙂标题"));
+        assert!(pane.agent_osc.is_none());
         assert_eq!(
             pane.input_state,
             Some(InputState {

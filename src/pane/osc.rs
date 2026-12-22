@@ -561,8 +561,26 @@ impl AgentOscStateTracker {
     }
 
     #[cfg(unix)]
-    pub(super) fn seed_terminal_title(&mut self, title: Option<String>) {
-        self.terminal_title = title;
+    pub(super) fn handoff_agent_osc(&self) -> Option<crate::handoff_runtime::HandoffAgentOsc> {
+        (self.latest_title.is_some() || self.latest_progress.is_some()).then(|| {
+            crate::handoff_runtime::HandoffAgentOsc {
+                title: self.latest_title.clone(),
+                progress: self.latest_progress.clone(),
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn seed_handoff_osc(
+        &mut self,
+        terminal_title: Option<String>,
+        agent_osc: Option<crate::handoff_runtime::HandoffAgentOsc>,
+    ) {
+        self.terminal_title = terminal_title;
+        if let Some(agent_osc) = agent_osc {
+            self.latest_title = agent_osc.title;
+            self.latest_progress = agent_osc.progress;
+        }
     }
 
     /// Returns the latest retained OSC title, or `""` if none has been seen or
@@ -1114,10 +1132,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn handoff_seed_does_not_restore_agent_detection_evidence() {
+    fn handoff_display_title_does_not_become_agent_detection_evidence() {
         let mut tracker = AgentOscStateTracker::default();
 
-        tracker.seed_terminal_title(Some("✳ restored title".into()));
+        tracker.seed_handoff_osc(Some("✳ restored title".into()), None);
 
         assert_eq!(tracker.terminal_title(), Some("✳ restored title"));
         assert_eq!(tracker.latest_title(), "");

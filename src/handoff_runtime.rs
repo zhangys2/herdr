@@ -26,11 +26,20 @@ pub(crate) struct HandoffRuntimeState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_osc: Option<HandoffAgentOsc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_history_ansi: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_state: Option<crate::terminal::state::HandoffAgentState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_status: Option<HandoffProgramStatus>,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct HandoffAgentOsc {
+    pub title: Option<String>,
+    pub progress: Option<String>,
 }
 
 #[cfg(unix)]

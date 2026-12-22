@@ -13,6 +13,8 @@ use tracing::{debug, error, warn};
 use unicode_width::UnicodeWidthStr;
 
 use crate::detect::ProgramStatus;
+#[cfg(unix)]
+use crate::handoff_runtime::HandoffAgentOsc;
 use crate::layout::PaneId;
 use crate::protocol::CellData;
 
@@ -1395,9 +1397,27 @@ impl GhosttyPaneTerminal {
     }
 
     #[cfg(unix)]
-    pub fn seed_terminal_title(&self, title: Option<String>) {
+    pub(super) fn handoff_osc(&self) -> (Option<String>, Option<HandoffAgentOsc>) {
+        self.core
+            .lock()
+            .map(|core| {
+                (
+                    core.agent_osc_state.terminal_title().map(str::to_owned),
+                    core.agent_osc_state.handoff_agent_osc(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn seed_handoff_osc(
+        &self,
+        terminal_title: Option<String>,
+        agent_osc: Option<HandoffAgentOsc>,
+    ) {
         if let Ok(mut core) = self.core.lock() {
-            core.agent_osc_state.seed_terminal_title(title);
+            core.agent_osc_state
+                .seed_handoff_osc(terminal_title, agent_osc);
         }
     }
 

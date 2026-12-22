@@ -1455,6 +1455,134 @@ fn live_handoff_accepts_canonical_pane_id_from_child_env() {
 }
 
 #[test]
+fn live_handoff_redetects_idle_session_only_agent_without_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _lock = test_lock();
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let api_socket = runtime_dir.join("herdr.sock");
+    let manifests = config_home.join("herdr-dev/agent-detection");
+    fs::create_dir_all(&manifests).unwrap();
+    fs::write(
+        manifests.join("grok.toml"),
+        r#"
+id = "grok"
+[[rules]]
+id = "fixture_idle"
+state = "idle"
+priority = 100
+visible_idle = true
+region = "osc_title"
+contains = ["fixture:idle"]
+[[rules]]
+id = "no_evidence"
+state = "unknown"
+skip_state_update = true
+region = "osc_title"
+regex = ['^$']
+"#,
+    )
+    .unwrap();
+    let fake_agent = base.join("grok");
+    fs::write(
+        &fake_agent,
+        "#!/bin/sh\nprintf '\\033]2;fixture:idle\\007'\nIFS= read -r unused\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let spawned = spawn_server_with_env(
+        &config_home,
+        &runtime_dir,
+        &api_socket,
+        &[("XDG_STATE_HOME", runtime_dir.to_str().unwrap())],
+    );
+    wait_for_socket(&api_socket, Duration::from_secs(10));
+    register_runtime_dir(&runtime_dir);
+
+    let created = request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:workspace:create",
+            "method": "workspace.create",
+            "params": {"cwd": base, "focus": true}
+        }),
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+    assert_ok(request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:agent:start",
+            "method": "pane.send_input",
+            "params": {"pane_id": pane_id, "text": fake_agent, "keys": ["Enter"]}
+        }),
+    ));
+    assert_ok(request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:agent:session",
+            "method": "pane.report_agent_session",
+            "params": {
+                "pane_id": pane_id,
+                "source": "herdr:grok",
+                "agent": "grok",
+                "seq": 1,
+                "agent_session_id": "fixture-session",
+                "session_start_source": "startup"
+            }
+        }),
+    ));
+
+    let wait_for_idle = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let response = request(
+                &api_socket,
+                serde_json::json!({
+                    "id": "test:agent:get",
+                    "method": "agent.get",
+                    "params": {"target": pane_id, "metadata_only": true}
+                }),
+            );
+            let agent = &response["result"]["agent"];
+            if agent["agent_status"] == "idle" && agent["state_change_seq"].as_u64().unwrap() > 0 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "detector never published idle: {response}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    wait_for_idle();
+
+    assert_ok(request(
+        &api_socket,
+        serde_json::json!({"id":"test:handoff","method":"server.live_handoff","params":{}}),
+    ));
+    drop(spawned);
+    wait_for_api(&api_socket, Duration::from_secs(10));
+    wait_for_idle();
+
+    let explain = request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:agent:explain",
+            "method": "agent.explain",
+            "params": {"target": pane_id}
+        }),
+    );
+    assert_eq!(
+        explain["result"]["explain"]["matched_rule"]["id"],
+        "fixture_idle"
+    );
+    cleanup_test_base(&base);
+}
+
+#[test]
 fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1526,7 +1654,7 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
                 "pane_id": pane_id,
                 "source": "herdr:pi",
                 "agent": "pi",
-                "state": "idle",
+                "state": "working",
                 "seq": 2,
                 "agent_session_path": old_session
             }
@@ -1566,6 +1694,20 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
     ));
     drop(spawned);
     wait_for_api(&api_socket, Duration::from_secs(10));
+
+    let restored_agent = request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:agent:get-restored",
+            "method": "agent.get",
+            "params": {"target": "reviewer", "metadata_only": true}
+        }),
+    );
+    assert_eq!(restored_agent["result"]["agent"]["agent_status"], "working");
+    assert_eq!(
+        restored_agent["result"]["agent"]["screen_detection_skipped"],
+        true
+    );
 
     assert_ok(request(
         &api_socket,
