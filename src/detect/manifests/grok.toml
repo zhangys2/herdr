@@ -1,10 +1,11 @@
 id = "grok"
-version = "2026.12.22.1"
+version = "2026.12.22.2"
 min_engine_version = 3
 updated_at = "2026-12-22T00:00:00Z"
 aliases = ["grok-build"]
 
-# Evidence: Grok Build 0.2.101 source and 1.0.34 live pane reads.
+# Evidence: Grok Build 0.2.101 source, 1.0.34 live pane reads, and a 2.0.25
+# weekly-limit dialog capture.
 #
 # Grok emits OSC 0 titles by default. Idle is "grok" or
 # "<session> - grok". During a turn, the configured title gains a braille
@@ -26,7 +27,7 @@ aliases = ["grok-build"]
 # with footer hints "1/3:select │ Ctrl+o:yolo │ Ctrl+c:cancel" (permission).
 # Question footers use "Esc:unselect │ Tab:scrollback │ Shift+x:dismiss"
 # or, in 2.0.25, "Tab:next answer │ Esc:scrollback │ Shift+x:dismiss".
-# The session list can prefix dialog rows with its own thin "│" separator.
+# The session list can prefix dialog and status rows with its own thin "│" separator.
 # Idle footers end with "Ctrl+.:shortcuts" and never contain "Esc:cancel".
 # The startup splash draws its logo with braille characters, so working
 # rules must anchor on the [stop] chip, not on a bare spinner glyph.
@@ -47,19 +48,6 @@ region = "whole_recent"
 visible_blocker = true
 line_regex = ['^[ \t]*(?:[^│┃]*│[ \t]*)?┃[ \t]+[0-9a-z]+[ \t]+\([●○]\)[ \t]']
 
-# The weekly-limit menu can have numbered choices without radio markers.
-[[rules]]
-id = "weekly_limit_dialog_blocked"
-state = "blocked"
-priority = 1195
-region = "bottom_non_empty_lines(8)"
-visible_blocker = true
-line_regex = [
-  '(?i)^[ \t]*(?:[^│┃]*│[ \t]*)?┃[ \t]+(?:◆[ \t]+)?(?:Weekly usage limit reached|You hit your weekly limit)[.!]?[ \t]*$',
-  '(?i)^[ \t]*(?:[^│┃]*│[ \t]*)?┃[ \t]+1[.)]?[ \t]+Buy Credits[ \t]*$',
-  '(?i)^[ \t]*(?:[^│┃]*│[ \t]*)?┃[ \t]+2[.)]?[ \t]+Upgrade Plan[ \t]*$',
-]
-
 [[rules]]
 id = "permission_hints_blocked"
 state = "blocked"
@@ -68,13 +56,14 @@ region = "bottom_non_empty_lines(2)"
 visible_blocker = true
 contains = [":select", "ctrl+o:yolo", "ctrl+c:cancel"]
 
+# A live footer may have more controls on its row and a sidebar-only row below.
 [[rules]]
 id = "question_dialog_hints_blocked"
 state = "blocked"
 priority = 1185
 region = "bottom_non_empty_lines(2)"
 visible_blocker = true
-line_regex = ['(?i)^[ \t]*(?:[^│┃]*│[ \t]*)?(?:Esc:unselect[ \t]*│[ \t]*Tab:scrollback|Tab:next answer[ \t]*│[ \t]*Esc:scrollback)[ \t]*│[ \t]*Shift\+x:dismiss[ \t]*$']
+regex = ['(?im)^[ \t]*(?:[^│┃\r\n]*│[ \t]*)?(?:Esc:unselect[ \t]*│[ \t]*Tab:scrollback|Tab:next answer[ \t]*│[ \t]*Esc:scrollback)[ \t]*│[ \t]*Shift\+x:dismiss(?:[ \t]*│[^\r\n]*|[ \t]+\[unif(?:ied\])?)?[ \t]*(?:\r?\n[ \t]*(?:[^│┃\r\n]*│[ \t]*)?)*\z']
 
 # Pre-0.2.x permission UI kept for older Grok Build releases.
 [[rules]]
@@ -137,7 +126,7 @@ state = "working"
 priority = 1160
 region = "whole_recent"
 visible_working = true
-line_regex = ['^\s*[\x{2801}-\x{28FF}]\s.*\[stop\]\s*$']
+line_regex = ['^\s*(?:[^│┃]*│[ \t]*)?[\x{2801}-\x{28FF}]\s.*\[stop\]\s*$']
 
 [[rules]]
 id = "esc_cancel_hints_working"
@@ -160,7 +149,7 @@ region = "whole_recent"
 visible_working = true
 any = [
   { all = [{ contains = ["ctrl+c:cancel", "ctrl+enter:interject"] }, { contains = ["waiting"] }] },
-  { line_regex = ['^\s*[\x{2801}-\x{28FF}]\s+(Run|Read|Search|List)\b'] },
+  { line_regex = ['^\s*(?:[^│┃]*│[ \t]*)?[\x{2801}-\x{28FF}]\s+(Run|Read|Search|List)\b'] },
 ]
 
 [[rules]]
