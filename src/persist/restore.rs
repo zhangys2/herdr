@@ -667,6 +667,10 @@ fn restore_tab(
         let handoff_program_status = imported_runtime
             .as_ref()
             .and_then(|imported| imported.state.program_status.clone());
+        #[cfg(unix)]
+        let handoff_state_change_at = imported_runtime
+            .as_ref()
+            .and_then(|imported| imported.state.last_agent_state_change_at);
         let pending_native_agent_restore = if was_imported {
             None
         } else {
@@ -707,6 +711,7 @@ fn restore_tab(
                     false,
                     std::time::Instant::now(),
                 );
+                terminal.restore_agent_state_change_at(None);
             }
             panes.insert(*id, PaneState::new(terminal_id));
             terminals.push(terminal);
@@ -850,6 +855,10 @@ fn restore_tab(
                 #[cfg(unix)]
                 if let Some(program_status) = handoff_program_status {
                     terminal.restore_handoff_program_status(program_status);
+                }
+                #[cfg(unix)]
+                if was_imported {
+                    terminal.restore_agent_state_change_at(handoff_state_change_at);
                 }
                 runtime.sync_detection_authority(&terminal);
                 panes.insert(*id, PaneState::new(terminal_id.clone()));
@@ -1976,6 +1985,14 @@ mod tests {
         assert_eq!(next_public_pane_number, 3);
     }
 
+    #[cfg(unix)]
+    fn epoch_millis() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    }
+
     #[tokio::test]
     #[cfg(unix)]
     async fn native_agent_restore_defers_runtime_launch() {
@@ -2026,6 +2043,7 @@ mod tests {
             collapsed_space_keys: Default::default(),
         };
         let (events, _event_rx) = mpsc::channel(4);
+        let restore_started_at = epoch_millis();
 
         let (_workspaces, terminals, runtimes) = restore(
             &snapshot,
@@ -2049,6 +2067,10 @@ mod tests {
             terminal.pending_agent_resume_plan.is_some(),
             "restored native agent panes should defer resume until client terminal context is known"
         );
+        let restored_at = terminal
+            .last_agent_state_change_at
+            .expect("the cold-restored idle status should have a timestamp");
+        assert!((restore_started_at..=epoch_millis()).contains(&u128::from(restored_at)));
         assert!(
             !terminal.respawn_shell_on_exit,
             "deferred agent resume should not use native restore lifecycle before launch"
@@ -2299,6 +2321,7 @@ mod tests {
                     state,
                 },
             )]);
+            let import_started_at = epoch_millis();
             let (restored_workspaces, restored_terminals, restored_runtimes) = restore_handoff(
                 &snapshot,
                 4096,
@@ -2323,6 +2346,11 @@ mod tests {
                 .get_mut(target.terminal_id.as_str())
                 .unwrap();
             assert_eq!(terminal.state, state_before_handoff);
+            let imported_at = terminal
+                .last_agent_state_change_at
+                .expect("an import without a timestamp should use import time");
+            assert!((import_started_at..=epoch_millis()).contains(&u128::from(imported_at)));
+            assert_eq!(terminal.last_agent_state_change_seq, None);
             terminal.set_detected_state(Some(crate::detect::Agent::Pi), AgentState::Idle);
             assert_eq!(
                 terminal.state, state_before_handoff,

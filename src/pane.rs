@@ -1204,8 +1204,8 @@ fn spawn_basic_detection_task(
                     acquisition_started_at = None;
                     last_content_change_at = None;
                 } else if agent_presence.current_agent().is_none()
-                    && had_process_probe
                     && process_group_changed
+                    && (had_process_probe || !foreground_is_pane_shell)
                 {
                     acquisition_started_at = Some(now);
                 }
@@ -2456,6 +2456,7 @@ impl PaneRuntime {
             agent_osc,
             initial_history_ansi: None,
             agent_state: None,
+            last_agent_state_change_at: None,
             program_status: None,
         }
     }
@@ -2675,6 +2676,7 @@ impl PaneRuntime {
             initial_history_ansi,
             agent_state,
             program_status,
+            ..
         } = state;
         let redetect_on_import = agent_state.is_none() && program_status.is_none();
         let pane_id = PaneId::from_raw(pane_id);
@@ -3254,8 +3256,8 @@ impl PaneRuntime {
                                 acquisition_started_at = None;
                                 last_content_change_at = None;
                             } else if agent_presence.current_agent().is_none()
-                                && had_process_probe
                                 && process_group_changed
+                                && (had_process_probe || !foreground_is_pane_shell)
                             {
                                 acquisition_started_at = Some(now);
                             }
@@ -3881,6 +3883,22 @@ impl PaneRuntime {
 
     pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
         self.io.try_send_bytes(bytes)
+    }
+
+    pub(crate) fn try_submit_agent_launch(
+        &self,
+        bytes: Bytes,
+    ) -> Result<(), mpsc::error::TrySendError<Bytes>> {
+        // A successful enqueue must invalidate the old evidence before the PTY
+        // reader can capture any output from the new process.
+        let _guard = self
+            .content_write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.try_send_bytes(bytes)?;
+        self.terminal.clear_agent_osc_state();
+        self.reset_agent_detection();
+        Ok(())
     }
 
     /// Preflight a complete API command without changing input queue semantics.

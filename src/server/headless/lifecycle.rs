@@ -85,6 +85,7 @@ impl HeadlessServer {
             let mut handoff_runtime = runtime.handoff_runtime_state(pane_id);
             if let Some(terminal) = self.app.state.terminals.get(terminal_id) {
                 handoff_runtime.agent_state = terminal.handoff_agent_state();
+                handoff_runtime.last_agent_state_change_at = terminal.last_agent_state_change_at;
                 handoff_runtime.program_status =
                     terminal.handoff_program_status(runtime.latest_program_status_report());
             }

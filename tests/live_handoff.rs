@@ -1687,6 +1687,17 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
             "params": {"target": pane_id, "name": "reviewer"}
         }),
     ));
+    let before = request(
+        &api_socket,
+        serde_json::json!({
+            "id": "test:agent:get-before-handoff",
+            "method": "agent.get",
+            "params": {"target": "reviewer", "metadata_only": true}
+        }),
+    );
+    let changed_at = before["result"]["agent"]["last_state_change_at"]
+        .as_u64()
+        .expect("the original server published a state change");
 
     assert_ok(request(
         &api_socket,
@@ -1708,6 +1719,21 @@ fn live_handoff_keeps_unmanaged_agent_name_bound_to_saved_session() {
         restored_agent["result"]["agent"]["screen_detection_skipped"],
         true
     );
+    assert_eq!(
+        restored_agent["result"]["agent"]["last_state_change_at"],
+        changed_at
+    );
+    let listed = request(
+        &api_socket,
+        serde_json::json!({"id":"test:agent:list", "method":"agent.list", "params":{}}),
+    );
+    let listed_agent = listed["result"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["name"] == "reviewer")
+        .unwrap();
+    assert_eq!(listed_agent["last_state_change_at"], changed_at);
 
     assert_ok(request(
         &api_socket,

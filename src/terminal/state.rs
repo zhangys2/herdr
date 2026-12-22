@@ -234,6 +234,11 @@ impl TerminalState {
         self.last_agent_state_change_seq = Some(sequence);
         self.last_agent_state_change_at = Some(Self::unix_epoch_millis());
     }
+
+    pub(crate) fn restore_agent_state_change_at(&mut self, timestamp: Option<u64>) {
+        self.last_agent_state_change_at = Some(timestamp.unwrap_or_else(Self::unix_epoch_millis));
+    }
+
     fn unix_epoch_millis() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

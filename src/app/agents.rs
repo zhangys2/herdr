@@ -284,7 +284,7 @@ impl App {
             .get_mut(&terminal_id)
             .ok_or_else(|| AgentStartError::TargetUnavailable(params.pane_id.clone()))?;
         terminal.begin_managed_agent(name.clone(), kind, now, AGENT_START_SETTLE_DELAY, timeout);
-        if let Err(err) = runtime.try_send_bytes(Bytes::from(bytes)) {
+        if let Err(err) = runtime.try_submit_agent_launch(Bytes::from(bytes)) {
             terminal.clear_agent_name();
             return Err(AgentStartError::InputFailed(err.to_string()));
         }
@@ -423,7 +423,7 @@ impl App {
                 .validate_input_submission(&bytes)
                 .map_err(|err| AgentRestartError::InputFailed(err.to_string()))?;
             runtime
-                .try_send_bytes(Bytes::from(bytes))
+                .try_submit_agent_launch(Bytes::from(bytes))
                 .map_err(|err| AgentRestartError::InputFailed(err.to_string()))?;
             false
         } else {

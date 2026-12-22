@@ -1908,6 +1908,113 @@ fn agent_wait_ignores_other_panes_and_errors_when_its_pane_closes() {
 }
 
 #[test]
+fn screen_owned_agent_reaches_idle_after_start_and_restart_without_more_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let manifests = config_home.join(app_dir_name()).join("agent-detection");
+    let bin = base.join("bin");
+    fs::create_dir_all(&manifests).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        manifests.join("grok.toml"),
+        r#"
+id = "grok"
+[[rules]]
+id = "fixture_idle"
+state = "idle"
+visible_idle = true
+priority = 100
+region = "osc_title"
+contains = ["fixture:"]
+[[rules]]
+id = "no_evidence"
+state = "unknown"
+skip_state_update = true
+region = "osc_title"
+regex = ['^$']
+"#,
+    )
+    .unwrap();
+    let fake_agent = bin.join("grok");
+    fs::write(
+        &fake_agent,
+        "#!/bin/sh\nprintf '\\033]2;fixture:%s\\007' \"$1\"\nIFS= read -r unused\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+
+    let request = |method: &str, params: serde_json::Value| {
+        send_request(
+            &socket_path,
+            &serde_json::json!({"id": method, "method": method, "params": params}).to_string(),
+        )
+    };
+    let wait_for_idle = |title: &str| {
+        let waited = request(
+            "agent.wait",
+            serde_json::json!({"target": pane_id, "until": ["idle"], "timeout_ms": 6500}),
+        );
+        let agent = request(
+            "agent.get",
+            serde_json::json!({"target": pane_id, "metadata_only": true}),
+        );
+        let explain = request("agent.explain", serde_json::json!({"target": pane_id}));
+        assert_eq!(
+            agent["result"]["agent"]["agent_status"], "idle",
+            "wait: {waited}; agent: {agent}; explain: {explain}"
+        );
+        assert_eq!(agent["result"]["agent"]["terminal_title"], title);
+        assert_eq!(
+            explain["result"]["explain"]["matched_rule"]["id"],
+            "fixture_idle"
+        );
+        agent["result"]["agent"]["state_change_seq"]
+            .as_u64()
+            .unwrap()
+    };
+
+    let started = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "fixture",
+            "--kind",
+            "grok",
+            "--pane",
+            pane_id,
+            "--timeout",
+            "10000",
+            "--",
+            "first",
+        ],
+    );
+    assert_eq!(started["result"]["type"], "agent_started");
+    let first_seq = wait_for_idle("fixture:first");
+    assert!(first_seq > 0);
+
+    let restarted = request(
+        "agent.restart",
+        serde_json::json!({"pane_id": pane_id, "args": ["second"], "timeout_ms": 10000}),
+    );
+    assert_eq!(restarted["result"]["type"], "agent_started", "{restarted}");
+    assert!(wait_for_idle("fixture:second") > first_seq);
+    cleanup_spawned_herdr(herdr, base);
+}
+
+#[test]
 fn agent_restart_uses_saved_launch_argv_and_preserves_agent_metadata() {
     use std::os::unix::fs::PermissionsExt;
 
