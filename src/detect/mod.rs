@@ -274,7 +274,7 @@ pub fn identify_agent_in_job(job: &crate::platform::ForegroundJob) -> Option<(Ag
     identify_agent_process_in_job(job).map(|(agent, name, _)| (agent, name))
 }
 
-/// Full argv of the process in `job` that runs `expected`, when available.
+/// Relaunch argv of the process in `job` that runs `expected`, when available.
 pub fn launch_argv_from_foreground_job(
     job: &crate::platform::ForegroundJob,
     expected: Agent,
@@ -292,7 +292,58 @@ pub fn launch_argv_from_foreground_job(
     if argv.is_empty() || argv.iter().any(|arg| arg.chars().any(char::is_control)) {
         return None;
     }
-    Some(argv)
+    Some(normalize_agent_launch_argv(argv, expected))
+}
+
+pub(crate) fn normalize_agent_launch_argv(mut argv: Vec<String>, agent: Agent) -> Vec<String> {
+    let Some(runtime) = argv.first() else {
+        return argv;
+    };
+    let runtime = normalized_agent_lookup_name(path_basename(runtime));
+    let script = match runtime.as_str() {
+        "node" | "bun" => script_args(&argv, &["-e", "--eval", "-p", "--print"], &[]),
+        "sh" | "bash" | "zsh" | "fish" => script_args(&argv, &["-c"], &[]),
+        name if is_python_runtime(name) => script_args(&argv, &["-c"], &["-m"]),
+        _ => None,
+    };
+    if let Some(script) = script.filter(|script| {
+        agent_name_from_path_token(&script[0])
+            .as_deref()
+            .and_then(identify_agent)
+            == Some(agent)
+            || (agent == Agent::Cursor && cursor_agent_name_from_bundled_node_argv(&argv).is_some())
+    }) {
+        let start = argv.len() - script.len();
+        argv.drain(..start);
+        let executable = interactive_agent_executable(agent);
+        #[cfg(unix)]
+        if path_basename(&argv[0]) == executable && is_absolute_shebang_entry_point(&argv[0]) {
+            return argv;
+        }
+        argv[0] = executable.to_string();
+    }
+    argv
+}
+
+#[cfg(unix)]
+fn is_absolute_shebang_entry_point(program: &str) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let path = Path::new(program);
+    if !path.is_absolute()
+        || !path
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    {
+        return false;
+    }
+    let mut header = [0; 2];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && header == *b"#!"
 }
 
 /// Like [`identify_agent_in_job`], plus the pid of the process that matched.
@@ -687,12 +738,18 @@ fn script_arg_agent_name(
     eval_flags: &[&str],
     module_flags: &[&str],
 ) -> Option<String> {
-    let mut args = argv.iter().skip(1);
-    while let Some(arg) = args.next() {
+    agent_name_from_path_token(script_args(argv, eval_flags, module_flags)?.first()?)
+}
+
+fn script_args<'a>(
+    argv: &'a [String],
+    eval_flags: &[&str],
+    module_flags: &[&str],
+) -> Option<&'a [String]> {
+    let mut args = argv.iter().enumerate().skip(1);
+    while let Some((index, arg)) = args.next() {
         if arg == "--" {
-            return args
-                .next()
-                .and_then(|token| agent_name_from_path_token(token));
+            return argv.get(index + 1..).filter(|args| !args.is_empty());
         }
 
         if flag_matches(arg, eval_flags) || flag_matches(arg, module_flags) {
@@ -706,7 +763,7 @@ fn script_arg_agent_name(
             continue;
         }
 
-        return agent_name_from_path_token(arg);
+        return Some(&argv[index..]);
     }
 
     None
@@ -2355,6 +2412,84 @@ mod tests {
             identify_agent_in_job(&job),
             Some((Agent::Codex, "codex".to_string()))
         );
+    }
+
+    #[test]
+    fn launch_argv_from_foreground_job_normalizes_agent_scripts() {
+        for (agent, name, argv, expected) in [
+            (
+                Agent::Vibe,
+                "vibe",
+                ["/venv/bin/python", "/venv/bin/vibe", "--yolo"],
+                "vibe",
+            ),
+            (
+                Agent::Vibe,
+                "python3.13",
+                ["/venv/bin/python3.13", "/venv/bin/vibe", "--yolo"],
+                "vibe",
+            ),
+            (
+                Agent::Pi,
+                "node",
+                [
+                    "node",
+                    "/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+                    "--yolo",
+                ],
+                "pi",
+            ),
+        ] {
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 10,
+                processes: vec![foreground_process(10, name, &argv)],
+            };
+            assert_eq!(
+                identify_agent_process_in_job(&job).map(|(agent, _, _)| agent),
+                Some(agent)
+            );
+            assert_eq!(
+                launch_argv_from_foreground_job(&job, agent),
+                Some(vec![expected.into(), "--yolo".into()])
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normalize_agent_launch_argv_preserves_absolute_shebang_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("herdr agent launch {}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let script = dir.join("vibe");
+        std::fs::write(&script, b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let script = script.to_str().unwrap().to_owned();
+        let argv = normalize_agent_launch_argv(
+            vec!["/bin/sh".into(), script.clone(), "--yolo".into()],
+            Agent::Vibe,
+        );
+        let result = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env("PATH", "")
+            .output();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(argv, [script, "--yolo".into()]);
+        let output = result.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"--yolo\n");
+    }
+
+    #[test]
+    fn normalize_agent_launch_argv_leaves_module_and_shell_eval_opaque() {
+        for args in [
+            ["python", "-m", "vibe", "--yolo"],
+            ["sh", "-c", "exec vibe --yolo \"$@\"", "vibe"],
+        ] {
+            let argv: Vec<String> = args.into_iter().map(str::to_owned).collect();
+            assert_eq!(normalize_agent_launch_argv(argv.clone(), Agent::Vibe), argv);
+        }
     }
 
     #[test]

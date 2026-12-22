@@ -363,30 +363,20 @@ fn capture_tab(
                 let expected = terminal.effective_known_agent()?;
                 let runtime = terminal_id.and_then(|id| terminal_runtimes.get(id))?;
                 let job = crate::detect::foreground_job(runtime.child_pid()?)?;
-                crate::detect::launch_argv_from_foreground_job(&job, expected)
+                let mut argv = crate::detect::launch_argv_from_foreground_job(&job, expected)?;
+                crate::agent_resume::strip_launch_session_args(expected, &mut argv);
+                Some(argv)
             })
         });
         let pinned = terminal.is_some_and(|terminal| terminal.pinned);
         let agent_session = terminal.and_then(|terminal| {
-            if let Some(authority) = terminal.hook_authority.as_ref() {
-                if let Some(session_ref) = authority.session_ref.as_ref() {
-                    return Some(PaneAgentSessionSnapshot {
-                        source: authority.source.clone(),
-                        agent: authority.agent_label.clone(),
-                        kind: session_ref.kind,
-                        value: session_ref.value.clone(),
-                    });
-                }
-            }
-            terminal
-                .persisted_agent_session
-                .as_ref()
-                .map(|session| PaneAgentSessionSnapshot {
-                    source: session.source.clone(),
-                    agent: session.agent.clone(),
-                    kind: session.session_ref.kind,
-                    value: session.session_ref.value.clone(),
-                })
+            let (source, agent, session_ref) = terminal.current_agent_session()?;
+            Some(PaneAgentSessionSnapshot {
+                source: source.to_string(),
+                agent: agent.to_string(),
+                kind: session_ref.kind,
+                value: session_ref.value.clone(),
+            })
         });
         let agent_resume = terminal
             .and_then(|terminal| terminal.reported_resume())

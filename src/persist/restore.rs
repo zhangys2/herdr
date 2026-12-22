@@ -611,24 +611,27 @@ fn restore_tab(
                 &mut agent_restore,
             )
         };
+        let restored_launch_argv = if agent_restore_disabled {
+            None
+        } else {
+            saved_launch_argv.clone().map(|argv| {
+                match startup
+                    .restore_plan
+                    .as_ref()
+                    .and_then(|plan| crate::detect::parse_agent_label(&plan.agent))
+                {
+                    Some(agent) => crate::detect::normalize_agent_launch_argv(argv, agent),
+                    None => argv,
+                }
+            })
+        };
         if let (Some(plan), Some(saved)) =
-            (startup.restore_plan.as_mut(), saved_launch_argv.as_ref())
+            (startup.restore_plan.as_mut(), restored_launch_argv.as_ref())
         {
             if let Some(merged) = crate::agent_resume::merge_launch_argv(saved, &plan.argv) {
                 plan.argv = merged;
             }
         }
-        let restored_launch_argv = startup
-            .restore_plan
-            .as_ref()
-            .map(|plan| plan.argv.clone())
-            .or_else(|| {
-                if agent_restore_disabled {
-                    None
-                } else {
-                    saved_launch_argv.clone()
-                }
-            });
         let restored_agent_resume = saved_agent_resume
             .filter(|_| !agent_restore_disabled && !startup.duplicate_agent_session)
             .map(reported_resume_from_snapshot);
@@ -2557,7 +2560,11 @@ mod tests {
                     value: "vibe-session".into(),
                 }),
                 agent_resume: None,
-                launch_argv: Some(vec!["vibe".into(), "--auto-approve".into()]),
+                launch_argv: Some(vec![
+                    "/venv/bin/python".into(),
+                    "/venv/bin/vibe".into(),
+                    "--auto-approve".into(),
+                ]),
                 pinned: true,
             });
             let (events, _event_rx) = mpsc::channel(4);
@@ -2584,7 +2591,7 @@ mod tests {
         ];
         assert!(runtimes.is_empty());
         assert!(terminal.pinned);
-        assert_eq!(terminal.launch_argv.as_deref(), Some(expected.as_slice()));
+        assert_eq!(terminal.launch_argv.as_deref(), Some(&expected[..2]));
         let plan = terminal
             .pending_agent_resume_plan
             .as_ref()

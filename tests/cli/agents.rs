@@ -2261,6 +2261,299 @@ fn screen_detected_vibe_exposes_session_and_visible_blocker() {
 }
 
 #[test]
+fn restored_vibe_restart_keeps_flags_and_resumes_current_session() {
+    assert_restored_agent_restarts(
+        "vibe",
+        Some(&["vibe", "--yolo"]),
+        Some("session-a"),
+        Some(RestartSession::Id("mistral-vibe", "session-b")),
+        &["--yolo", "--resume", "session-a"],
+        &[&["vibe", "--yolo", "--resume", "session-b"]],
+    );
+}
+
+#[test]
+fn restored_vibe_restart_without_saved_launch_drops_stale_resume() {
+    assert_restored_agent_restarts(
+        "vibe",
+        None,
+        Some("session-a"),
+        Some(RestartSession::Id("mistral-vibe", "session-b")),
+        &["--resume", "session-a"],
+        &[&["vibe", "--resume", "session-b"]],
+    );
+}
+
+#[test]
+fn restored_vibe_restart_without_session_keeps_flags_but_drops_resume() {
+    assert_restored_agent_restarts(
+        "vibe",
+        Some(&["vibe", "--yolo", "--resume=session-a"]),
+        None,
+        None,
+        &["--yolo", "--resume=session-a"],
+        &[&["vibe", "--yolo"]],
+    );
+}
+
+#[test]
+fn restored_vibe_restart_uses_reported_resume_without_session_id() {
+    assert_restored_agent_restarts(
+        "vibe",
+        Some(&["vibe", "--yolo"]),
+        None,
+        Some(RestartSession::Command(&["vibe", "--resume", "reported"])),
+        &["--yolo"],
+        &[&["vibe", "--yolo", "--resume", "reported"]],
+    );
+}
+
+#[test]
+fn restored_maki_restart_reuses_reported_resume_without_fresh_report() {
+    let expected = &["maki", "--yolo", "--resume", "reported"];
+    assert_restored_agent_restarts(
+        "maki",
+        Some(&["maki", "--yolo"]),
+        None,
+        Some(RestartSession::Command(&["maki", "--resume", "reported"])),
+        &["--yolo"],
+        &[expected, expected],
+    );
+}
+
+#[test]
+fn restored_vibe_restart_keeps_flags_when_report_names_another_program() {
+    assert_restored_agent_restarts(
+        "vibe",
+        Some(&["vibe", "--yolo"]),
+        None,
+        Some(RestartSession::Command(&[
+            "other-vibe",
+            "--resume",
+            "reported",
+        ])),
+        &["--yolo"],
+        &[&["vibe", "--yolo"]],
+    );
+}
+
+#[test]
+fn restored_omp_restart_replaces_stale_short_and_long_selectors() {
+    let saved = &[
+        "omp",
+        "-r",
+        "old",
+        "--yolo",
+        "--resume=older",
+        "--",
+        "-r",
+        "literal",
+    ];
+    assert_restored_agent_restarts(
+        "omp",
+        Some(saved),
+        None,
+        Some(RestartSession::Id("herdr:omp", "current")),
+        &saved[1..],
+        &[&["omp", "--yolo", "--resume=current", "--", "-r", "literal"]],
+    );
+}
+
+#[test]
+fn restored_maki_restart_inserts_reported_resume_before_separator() {
+    let saved = &["maki", "--model", "large", "--", "current", "two words"];
+    assert_restored_agent_restarts(
+        "maki",
+        Some(saved),
+        None,
+        Some(RestartSession::Command(&["maki", "--resume", "current"])),
+        &saved[1..],
+        &[&[
+            "maki",
+            "--model",
+            "large",
+            "--resume",
+            "current",
+            "--",
+            "current",
+            "two words",
+        ]],
+    );
+}
+
+#[test]
+fn restored_maki_restart_replaces_stale_reported_selector() {
+    let saved = &[
+        "maki",
+        "--resume=old",
+        "--yolo",
+        "--",
+        "--resume",
+        "literal",
+    ];
+    assert_restored_agent_restarts(
+        "maki",
+        Some(saved),
+        None,
+        Some(RestartSession::Command(&["maki", "--resume", "current"])),
+        &saved[1..],
+        &[&[
+            "maki", "--yolo", "--resume", "current", "--", "--resume", "literal",
+        ]],
+    );
+}
+
+enum RestartSession<'a> {
+    Id(&'a str, &'a str),
+    Command(&'a [&'a str]),
+}
+
+fn assert_restored_agent_restarts(
+    agent: &str,
+    saved_argv: Option<&[&str]>,
+    saved_vibe_session: Option<&str>,
+    current_session: Option<RestartSession<'_>>,
+    cold_args: &[&str],
+    restarts: &[&[&str]],
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let data_dir = config_home.join(app_dir_name());
+    let bin = base.join("bin");
+    let invocations = base.join("invocations");
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+
+    let source = match current_session.as_ref() {
+        Some(RestartSession::Command(_)) => "custom:reported-restart",
+        Some(RestartSession::Id(source, _)) => *source,
+        None => "mistral-vibe",
+    };
+    let fake_agent = bin.join(agent);
+    fs::write(
+        &fake_agent,
+        format!(
+            "#!/bin/sh\nexport HERDR_AGENT={agent}\n\
+             {herdr} pane report-agent \"$HERDR_PANE_ID\" --source {source} --agent {agent} --state idle >/dev/null\n\
+             {{ printf '%s\\n' \"$#\"; for arg do printf '%s\\n' \"$arg\"; done; }} >> {inv}\n\
+             while IFS= read -r _input; do :; done\n",
+            inv = sh_quote(&invocations),
+            herdr = sh_quote(Path::new(env!("CARGO_BIN_EXE_herdr"))),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../fixtures/session/current-herdr-session.json"
+    ))
+    .unwrap();
+    let workspaces = snapshot["workspaces"].as_array_mut().unwrap();
+    workspaces.truncate(1);
+    let workspace = &mut workspaces[0];
+    workspace["identity_cwd"] = serde_json::json!(base);
+    let tabs = workspace["tabs"].as_array_mut().unwrap();
+    tabs.truncate(1);
+    let pane = &mut tabs[0]["panes"]["1"];
+    pane["cwd"] = serde_json::json!(base);
+    if let Some(argv) = saved_argv {
+        pane["launch_argv"] = serde_json::json!(argv);
+    }
+    if let Some(session) = saved_vibe_session {
+        pane["agent_session"] = serde_json::json!({
+            "source": "mistral-vibe", "agent": "vibe", "kind": "id", "value": session,
+        });
+    }
+    fs::write(data_dir.join("session.json"), snapshot.to_string()).unwrap();
+
+    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let workspace = run_cli_json(&socket_path, &["workspace", "list"]);
+    let workspace_id = workspace["result"]["workspaces"][0]["workspace_id"]
+        .as_str()
+        .unwrap();
+    let panes = run_cli_json(&socket_path, &["pane", "list", "--workspace", workspace_id]);
+    let pane_id = panes["result"]["panes"][0]["pane_id"].as_str().unwrap();
+    let mut expected = String::new();
+    let mut assert_invocation = |args: &[&str]| {
+        expected.push_str(&format!("{}\n", args.len()));
+        for arg in args {
+            expected.push_str(arg);
+            expected.push('\n');
+        }
+        assert!(
+            wait_until(Duration::from_secs(8), Duration::from_millis(25), || {
+                fs::read_to_string(&invocations).is_ok_and(|text| text == expected)
+            }),
+            "expected {expected:?}, got {:?}",
+            fs::read_to_string(&invocations),
+        );
+    };
+    assert_invocation(cold_args);
+    if let Some(session) = current_session {
+        assert!(wait_until(
+            Duration::from_secs(5),
+            Duration::from_millis(25),
+            || {
+                run_cli(&socket_path, &["agent", "get", pane_id])
+                    .status
+                    .success()
+            }
+        ));
+        let mut params = serde_json::json!({
+            "pane_id": pane_id, "source": source, "agent": agent, "state": "idle", "seq": 1,
+        });
+        let method = match session {
+            RestartSession::Id("herdr:omp", id) => {
+                params["agent_session_id"] = serde_json::json!(id);
+                params["session_start_source"] = serde_json::json!("resume");
+                "pane.report_agent_session"
+            }
+            RestartSession::Id(_, id) => {
+                params["agent_session_id"] = serde_json::json!(id);
+                "pane.report_agent"
+            }
+            RestartSession::Command(argv) => {
+                params["resume_argv"] = serde_json::json!(argv);
+                "pane.report_agent"
+            }
+        };
+        let response = send_request(
+            &socket_path,
+            &serde_json::json!({"id": "session", "method": method, "params": params}).to_string(),
+        );
+        assert_eq!(response["result"]["type"], "ok", "{response}");
+        let agent = run_cli_json(&socket_path, &["agent", "get", pane_id]);
+        assert_eq!(
+            agent["result"]["agent"]["agent_session"]["value"],
+            params["agent_session_id"],
+        );
+    }
+    for restart_argv in restarts {
+        let restarted = run_cli_json(
+            &socket_path,
+            &["agent", "restart", pane_id, "--timeout", "8000"],
+        );
+        assert_invocation(&restart_argv[1..]);
+        let argv = restarted["result"]["argv"].as_array().unwrap();
+        assert!(
+            argv[0] == restart_argv[0]
+                || (saved_argv.is_none() && argv[0].as_str() == fake_agent.to_str()),
+            "{argv:?}",
+        );
+        assert_eq!(
+            argv[1..],
+            serde_json::json!(restart_argv[1..]).as_array().unwrap()[..]
+        );
+    }
+    cleanup_spawned_herdr(herdr, base);
+}
+
+#[test]
 fn vibe_launch_flags_survive_server_restart_with_native_resume() {
     use std::os::unix::fs::PermissionsExt;
 

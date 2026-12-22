@@ -1633,6 +1633,23 @@ impl TerminalState {
             })
     }
 
+    pub(crate) fn current_agent_session(
+        &self,
+    ) -> Option<(&str, &str, &crate::agent_resume::AgentSessionRef)> {
+        if let Some(authority) = self.hook_authority.as_ref() {
+            if let Some(session_ref) = authority.session_ref.as_ref() {
+                return Some((&authority.source, &authority.agent_label, session_ref));
+            }
+        }
+        self.persisted_agent_session.as_ref().map(|session| {
+            (
+                session.source.as_str(),
+                session.agent.as_str(),
+                &session.session_ref,
+            )
+        })
+    }
+
     fn current_session_identity_for_persistence(
         &self,
     ) -> Option<(
@@ -1641,24 +1658,15 @@ impl TerminalState {
         crate::agent_resume::AgentSessionRefKind,
         String,
     )> {
-        if let Some(authority) = self.hook_authority.as_ref() {
-            if let Some(session_ref) = authority.session_ref.as_ref() {
-                return Some((
-                    authority.source.clone(),
-                    authority.agent_label.clone(),
+        self.current_agent_session()
+            .map(|(source, agent, session_ref)| {
+                (
+                    source.to_string(),
+                    agent.to_string(),
                     session_ref.kind,
                     session_ref.value.clone(),
-                ));
-            }
-        }
-        self.persisted_agent_session.as_ref().map(|session| {
-            (
-                session.source.clone(),
-                session.agent.clone(),
-                session.session_ref.kind,
-                session.session_ref.value.clone(),
-            )
-        })
+                )
+            })
     }
 
     fn current_session_owner_conflicts(&self, source: &str, agent_label: &str) -> bool {
@@ -2613,14 +2621,10 @@ impl TerminalState {
         self.managed_agent.map(|managed| managed.kind)
     }
 
-    /// Prepare the terminal for a fresh agent process launched with `argv`.
-    /// The pane's name, label, pin, and launch command survive; agent runtime
-    /// authority, session identity, and detection state belong to the old
-    /// process and are cleared.
+    /// Clear runtime identity before tracking the replacement agent process.
     pub fn begin_agent_restart(
         &mut self,
         kind: Agent,
-        argv: Vec<String>,
         now: Instant,
         settle_delay: Duration,
         timeout: Duration,
@@ -2642,15 +2646,9 @@ impl TerminalState {
         self.last_agent_completion_seq = None;
         self.pending_agent_resume_plan = None;
         self.managed_agent_launch_session = None;
-        if let Some(session) =
-            crate::agent_resume::persisted_session_from_launch_args(kind, &argv[1..])
-        {
-            self.set_managed_agent_launch_session(session);
-        }
         self.restore_error = None;
         self.codex_prompt_ready = false;
         self.detected_agent = Some(kind);
-        self.set_launch_argv(argv);
         self.respawn_shell_on_exit = respawn_shell_on_exit;
         self.agent_process_acquisition_pending = true;
         self.managed_agent = Some(ManagedAgent {
@@ -7402,10 +7400,10 @@ mod tests {
             agent: "vibe".into(),
             session_ref: crate::agent_resume::AgentSessionRef::id("old-session").unwrap(),
         });
+        terminal.set_launch_argv(vec!["vibe".into(), "--auto-approve".into()]);
         let now = Instant::now();
         terminal.begin_agent_restart(
             Agent::Vibe,
-            vec!["vibe".into(), "--auto-approve".into()],
             now,
             Duration::from_secs(3),
             Duration::from_secs(30),

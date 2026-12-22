@@ -341,43 +341,76 @@ impl App {
         let known_agent = terminal
             .managed_agent_kind()
             .or_else(|| terminal.effective_known_agent());
-        let saved_argv = terminal.launch_argv.clone();
         let terminal_cwd = terminal.cwd.clone();
         let Some(runtime) = self.terminal_runtimes.get(&terminal_id) else {
             return Err(AgentRestartError::TargetUnavailable(params.pane_id));
         };
         let child_pid = runtime.child_pid();
-        let live_argv = known_agent.and_then(|agent| {
-            let job = crate::detect::foreground_job(child_pid?)?;
-            crate::detect::launch_argv_from_foreground_job(&job, agent)
-        });
-        let mut argv = saved_argv
-            .filter(|argv| !argv.is_empty())
-            .or(live_argv)
-            .or_else(|| {
-                known_agent.map(|agent| {
-                    vec![crate::detect::interactive_agent_executable(agent).to_string()]
-                })
-            })
-            .ok_or(AgentRestartError::NotAgent)?;
-        if !params.args.is_empty() {
-            let program = known_agent
-                .map(|agent| crate::detect::interactive_agent_executable(agent).to_string())
-                .or_else(|| argv.first().cloned())
-                .ok_or(AgentRestartError::NotAgent)?;
-            argv = std::iter::once(program)
-                .chain(params.args.iter().cloned())
-                .collect();
-        }
+        let saved_argv = terminal
+            .launch_argv
+            .as_ref()
+            .filter(|argv| !argv.is_empty());
         let kind = known_agent
             .or_else(|| {
-                argv.first()
+                saved_argv
+                    .and_then(|argv| argv.first())
                     .and_then(|program| crate::detect::parse_agent_label(program))
             })
             .ok_or(AgentRestartError::NotAgent)?;
+        let executable = crate::detect::interactive_agent_executable(kind);
+        let (launch_argv, argv, launch_session, reported_resume) = if params.args.is_empty() {
+            let saved_argv = saved_argv
+                .cloned()
+                .map(|argv| crate::detect::normalize_agent_launch_argv(argv, kind));
+            let mut launch_argv = saved_argv
+                .or_else(|| {
+                    let job = crate::detect::foreground_job(child_pid?)?;
+                    crate::detect::launch_argv_from_foreground_job(&job, kind)
+                })
+                .unwrap_or_else(|| vec![executable.to_string()]);
+            crate::agent_resume::strip_launch_session_args(kind, &mut launch_argv);
+
+            let current_native_resume = terminal
+                .current_agent_session()
+                .filter(|(_, agent, _)| crate::detect::parse_agent_label(agent) == Some(kind))
+                .and_then(|(source, agent, session_ref)| {
+                    let plan = crate::agent_resume::plan(source, agent, session_ref)?;
+                    let session = crate::agent_resume::PersistedAgentSession {
+                        source: source.to_string(),
+                        agent: agent.to_string(),
+                        session_ref: session_ref.clone(),
+                    };
+                    Some((plan.argv, session))
+                });
+            if let Some((resume, session)) = current_native_resume {
+                let argv =
+                    crate::agent_resume::merge_native_restart_argv(kind, &launch_argv, resume);
+                (launch_argv, argv, Some(session), None)
+            } else if let Some((argv, resume)) = terminal
+                .reported_resume()
+                .filter(|resume| crate::detect::parse_agent_label(&resume.agent) == Some(kind))
+                .and_then(|resume| {
+                    Some((resume.merge_for_restart(&mut launch_argv)?, resume.clone()))
+                })
+            {
+                (launch_argv, argv, None, Some(resume))
+            } else {
+                let argv = launch_argv.clone();
+                (launch_argv, argv, None, None)
+            }
+        } else {
+            let program = known_agent
+                .map(|_| executable.to_string())
+                .or_else(|| saved_argv.and_then(|argv| argv.first().cloned()))
+                .ok_or(AgentRestartError::NotAgent)?;
+            let launch_session =
+                crate::agent_resume::persisted_session_from_launch_args(kind, &params.args);
+            let argv: Vec<_> = std::iter::once(program).chain(params.args).collect();
+            (argv.clone(), argv, launch_session, None)
+        };
 
         let shell_pid = child_pid.filter(|pid| pane_root_is_shell(*pid));
-        if let Some(shell_pid) = shell_pid {
+        let respawn_shell_on_exit = if let Some(shell_pid) = shell_pid {
             let shell_name = wait_for_shell_prompt_for_restart(shell_pid)?;
             let command = crate::platform::interactive_shell_command(&argv, &shell_name)
                 .ok_or(AgentRestartError::InvalidArgument)?;
@@ -392,17 +425,7 @@ impl App {
             runtime
                 .try_send_bytes(Bytes::from(bytes))
                 .map_err(|err| AgentRestartError::InputFailed(err.to_string()))?;
-            let now = Instant::now();
-            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
-                terminal.begin_agent_restart(
-                    kind,
-                    argv.clone(),
-                    now,
-                    AGENT_START_SETTLE_DELAY,
-                    timeout,
-                    false,
-                );
-            }
+            false
         } else {
             let (rows, cols) = runtime.current_size();
             let cwd = runtime
@@ -437,19 +460,25 @@ impl App {
             }
             self.terminal_runtimes
                 .insert(terminal_id.clone(), new_runtime);
-            let now = Instant::now();
-            if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
-                terminal.begin_agent_restart(
-                    kind,
-                    argv.clone(),
-                    now,
-                    AGENT_START_SETTLE_DELAY,
-                    timeout,
-                    true,
-                );
+            true
+        };
+
+        if let Some(terminal) = self.state.terminals.get_mut(&terminal_id) {
+            terminal.begin_agent_restart(
+                kind,
+                Instant::now(),
+                AGENT_START_SETTLE_DELAY,
+                timeout,
+                respawn_shell_on_exit,
+            );
+            terminal.set_launch_argv(launch_argv);
+            if let Some(session) = launch_session {
+                terminal.set_managed_agent_launch_session(session);
+            }
+            if let Some(resume) = reported_resume {
+                terminal.restore_reported_resume(resume);
             }
         }
-
         if let (Some(terminal), Some(runtime)) = (
             self.state.terminals.get(&terminal_id),
             self.terminal_runtimes.get(&terminal_id),
